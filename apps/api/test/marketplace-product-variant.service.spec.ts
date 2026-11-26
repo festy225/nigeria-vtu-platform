@@ -28,6 +28,7 @@ describe('MarketplaceProductVariantService', () => {
   const service = new MarketplaceProductVariantService(
     database as never,
     audit as never,
+    { requireReverification: jest.fn().mockResolvedValue(false) } as never,
   );
   const product = {
     id: 'product-id',
@@ -83,6 +84,7 @@ describe('MarketplaceProductVariantService', () => {
     sku: 'SKU-001',
     combination_key: `${colorId}:${blackId}|${sizeId}:${size42Id}`,
     enabled: true,
+    image_media_id: null,
     price_minor: '20000',
     currency: 'NGN',
     created_at: new Date('2026-01-01T00:00:00Z'),
@@ -172,12 +174,16 @@ describe('MarketplaceProductVariantService', () => {
     expect(client.query.mock.calls[1]?.[0]).toContain(
       'assignment_value.product_id = assignment.product_id',
     );
+    expect(client.query.mock.calls[1]?.[0]).toContain(
+      'variant_defining = true',
+    );
     expect(client.query.mock.calls[3]?.[1]).toEqual([
       product.id,
       'SKU-001',
       `${colorId}:${blackId}|${sizeId}:${size42Id}`,
       2500000,
       'NGN',
+      null,
     ]);
     expect(client.query.mock.calls[4]?.[1]).toEqual([
       variant.id,
@@ -193,6 +199,55 @@ describe('MarketplaceProductVariantService', () => {
       }),
       client,
     );
+  });
+
+  it('accepts only a product-owned image for a variant and returns its media id', async () => {
+    const imageMediaId = 'media-id';
+    const variantWithImage = { ...variant, image_media_id: imageMediaId };
+    client.query
+      .mockResolvedValueOnce({ rows: [product] })
+      .mockResolvedValueOnce({ rows: assignmentRows() })
+      .mockResolvedValueOnce({ rows: [{ valid: true }] })
+      .mockResolvedValueOnce({ rows: [{ id: imageMediaId }] })
+      .mockResolvedValueOnce({ rows: [variantWithImage] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [variantWithImage] })
+      .mockResolvedValueOnce({ rows: selectionRows(black42) });
+
+    await expect(
+      service.createVariant('user-id', product.id, {
+        sku: 'SKU-IMAGE',
+        priceMinor: 20000,
+        currency: 'NGN',
+        imageMediaId,
+        attributeValues: black42,
+      }),
+    ).resolves.toMatchObject({ imageMediaId });
+    expect(client.query.mock.calls[3]?.[0]).toContain(
+      "media_type = 'IMAGE'",
+    );
+    expect(client.query.mock.calls[3]?.[1]).toEqual([
+      imageMediaId,
+      product.id,
+    ]);
+
+    client.query.mockReset();
+    client.query
+      .mockResolvedValueOnce({ rows: [product] })
+      .mockResolvedValueOnce({ rows: assignmentRows() })
+      .mockResolvedValueOnce({ rows: [{ valid: true }] })
+      .mockResolvedValueOnce({ rows: [] });
+    await expect(
+      service.createVariant('user-id', product.id, {
+        sku: 'SKU-FOREIGN-IMAGE',
+        priceMinor: 20000,
+        currency: 'NGN',
+        imageMediaId: 'other-products-media-id',
+        attributeValues: black42,
+      }),
+    ).rejects.toThrow('Variant images must be uploaded images belonging to this product');
+    expect(client.query).toHaveBeenCalledTimes(4);
   });
 
   it('clears and audits the simple-product price when adding the first variant', async () => {
@@ -341,6 +396,7 @@ describe('MarketplaceProductVariantService', () => {
       false,
       31000,
       'NGN',
+      null,
       product.id,
       variant.id,
     ]);
@@ -352,6 +408,7 @@ describe('MarketplaceProductVariantService', () => {
           sku: 'SKU-001',
           priceMinor: 20000,
           currency: 'NGN',
+          imageMediaId: null,
           enabled: true,
           combinationKey: variant.combination_key,
         },
@@ -360,6 +417,7 @@ describe('MarketplaceProductVariantService', () => {
           sku: 'SKU-UPDATED',
           priceMinor: 31000,
           currency: 'NGN',
+          imageMediaId: null,
           enabled: false,
           combinationKey: variant.combination_key,
         },
@@ -633,6 +691,7 @@ describe('MarketplaceProductVariantService', () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
       .mockResolvedValueOnce({ rows: [variant] })
+      .mockResolvedValueOnce({ rows: selectionRows(black42) })
       .mockResolvedValueOnce({ rows: assignmentRows() })
       .mockResolvedValueOnce({
         rows: [{ ...variant, combination_key: `${colorId}:${whiteId}|${sizeId}:${size43Id}` }],
@@ -654,7 +713,7 @@ describe('MarketplaceProductVariantService', () => {
       'White',
       '43',
     ]);
-    expect(client.query.mock.calls[4]?.[0]).toContain(
+    expect(client.query.mock.calls[5]?.[0]).toContain(
       'DELETE FROM marketplace_product_variant_attribute_values',
     );
   });
@@ -675,9 +734,11 @@ describe('MarketplaceProductVariantService', () => {
       currency: 'NGN',
       attributeValues: black42,
     });
-    expect(client.query.mock.calls[0]?.[0]).toContain(
-      'seller.user_id = $1 AND product.id = $2',
-    );
+    const ownershipQuery = String(client.query.mock.calls[0]?.[0]);
+    expect(ownershipQuery).toMatch(/seller\.user_id\s*=\s*\$1/);
+    expect(ownershipQuery).toMatch(/product\.id\s*=\s*\$2/);
+    expect(ownershipQuery).toContain("seller.onboarding_status = 'APPROVED'");
+    expect(ownershipQuery).toContain("seller.kyc_status = 'VERIFIED'");
     expect(client.query.mock.calls[4]?.[0]).toContain(
       'variant_id, product_id, attribute_id, attribute_value_id',
     );

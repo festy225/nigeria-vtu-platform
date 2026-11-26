@@ -2,7 +2,10 @@ import { Type } from 'class-transformer';
 import {
   ArrayUnique,
   IsArray,
+  IsOptional,
+  IsString,
   IsUUID,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -10,10 +13,16 @@ export class ProductAttributeSelectionDto {
   @IsUUID()
   attributeId!: string;
 
+  @IsOptional()
   @IsArray()
   @ArrayUnique()
   @IsUUID(undefined, { each: true })
-  valueIds!: string[];
+  valueIds?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  value?: string;
 }
 
 export class ReplaceProductAttributesDto {

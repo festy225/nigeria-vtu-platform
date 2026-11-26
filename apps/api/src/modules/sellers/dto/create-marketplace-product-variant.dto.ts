@@ -5,10 +5,12 @@ import {
   IsArray,
   IsInt,
   IsNotEmpty,
+  IsOptional,
   IsString,
   Length,
   Max,
   Min,
+  IsUUID,
   ValidateNested,
 } from 'class-validator';
 import { VariantAttributeSelectionDto } from './variant-attribute-selection.dto';
@@ -28,6 +30,10 @@ export class CreateMarketplaceProductVariantDto {
   @IsString()
   @IsNotEmpty()
   currency!: CurrencyCode;
+
+  @IsOptional()
+  @IsUUID()
+  imageMediaId?: string | null;
 
   @IsArray()
   @ArrayMinSize(1)

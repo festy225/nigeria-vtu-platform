@@ -84,7 +84,7 @@ export class MarketplaceCartService {
         client,
         dto.productId,
       );
-      await this.resolvePrice(
+      const price = await this.resolvePrice(
         client,
         dto.productId,
         sellerId,
@@ -104,6 +104,7 @@ export class MarketplaceCartService {
       if (current) {
         const quantity = current.quantity + dto.quantity;
         this.validateQuantity(quantity);
+        this.validateAvailableVariantStock(price, quantity);
         await client.query(
           `UPDATE marketplace_cart_items
            SET quantity = $1, updated_at = now()
@@ -111,6 +112,7 @@ export class MarketplaceCartService {
           [quantity, current.id, cart.id],
         );
       } else {
+        this.validateAvailableVariantStock(price, dto.quantity);
         await client.query(
           `INSERT INTO marketplace_cart_items (
              cart_id, product_id, variant_id, quantity
@@ -151,12 +153,13 @@ export class MarketplaceCartService {
       }
       this.assertCartEditable(cart);
       const item = await this.getOwnedItem(client, userId, itemId, true);
-      await this.resolvePrice(
+      const price = await this.resolvePrice(
         client,
         item.product_id,
         item.seller_id,
         item.variant_id ?? undefined,
       );
+      this.validateAvailableVariantStock(price, quantity);
       await client.query(
         `UPDATE marketplace_cart_items
          SET quantity = $1, updated_at = now()
@@ -573,7 +576,16 @@ export class MarketplaceCartService {
               item.quantity, item.created_at, item.updated_at
        FROM marketplace_cart_items item
        JOIN marketplace_products product ON product.id = item.product_id
+       JOIN marketplace_sellers seller ON seller.id = product.seller_id
+       JOIN marketplace_product_categories category
+         ON category.id = product.category_id
        WHERE item.cart_id = $1
+         AND product.status = 'LIVE'
+         AND product.enabled = true
+         AND category.enabled = true
+         AND seller.onboarding_status = 'APPROVED'
+         AND seller.kyc_status = 'VERIFIED'
+         AND seller.risk_status IN ('NORMAL', 'WATCH')
        ORDER BY item.created_at, item.id`,
       [cart.id],
     );
@@ -610,6 +622,10 @@ export class MarketplaceCartService {
           value: attribute.value,
         })),
         quantity: item.quantity,
+        availableQuantity:
+          'availableQuantity' in item.price
+            ? item.price.availableQuantity
+            : null,
         unitPriceMinor: item.price.priceMinor,
         lineTotalMinor: this.toSafeMinor(
           BigInt(item.price.priceMinor) * BigInt(item.quantity),
@@ -708,6 +724,17 @@ export class MarketplaceCartService {
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 2147483647) {
       throw new BadRequestException(
         'Cart quantity must be a positive PostgreSQL integer',
+      );
+    }
+  }
+
+  private validateAvailableVariantStock(
+    price: MarketplaceResolvedPrice | MarketplaceResolvedVariantPrice,
+    quantity: number,
+  ): void {
+    if ('availableQuantity' in price && quantity > price.availableQuantity) {
+      throw new ConflictException(
+        'Requested quantity exceeds available stock for this variant',
       );
     }
   }

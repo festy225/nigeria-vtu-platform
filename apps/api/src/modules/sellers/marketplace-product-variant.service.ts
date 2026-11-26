@@ -8,6 +8,7 @@ import type { PoolClient } from 'pg';
 import type { CurrencyCode } from '@nigeria-vtu-platform/shared';
 import { DatabaseService } from '../../infrastructure/database/database.service';
 import { AuditService } from '../audit/audit.service';
+import { ProductVerificationService } from './product-verification.service';
 import type { CreateMarketplaceProductVariantDto } from './dto/create-marketplace-product-variant.dto';
 import type { UpdateMarketplaceProductVariantDto } from './dto/update-marketplace-product-variant.dto';
 import type { VariantAttributeSelectionDto } from './dto/variant-attribute-selection.dto';
@@ -25,6 +26,7 @@ interface VariantRow {
   sku: string;
   combination_key: string;
   enabled: boolean;
+  image_media_id: string | null;
   price_minor: string | number;
   currency: CurrencyCode;
   created_at: Date;
@@ -47,6 +49,7 @@ export interface MarketplaceProductVariant {
   priceMinor: number;
   currency: CurrencyCode;
   enabled: boolean;
+  imageMediaId: string | null;
   createdAt: Date;
   updatedAt: Date;
   attributeValues: Array<{
@@ -64,6 +67,7 @@ export class MarketplaceProductVariantService {
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
+    private readonly verification: ProductVerificationService,
   ) {}
 
   async createVariant(
@@ -89,6 +93,11 @@ export class MarketplaceProductVariantService {
           attributeValues,
         );
         await this.requireCurrency(client, dto.currency);
+        const imageMediaId = await this.validateVariantImage(
+          client,
+          productId,
+          dto.imageMediaId,
+        );
         if (
           product.price_minor !== undefined &&
           product.price_minor !== null
@@ -117,13 +126,21 @@ export class MarketplaceProductVariantService {
         const combinationKey = this.combinationKey(attributeValues);
         const result = await client.query<VariantRow>(
           `INSERT INTO marketplace_product_variants (
-             product_id, sku, combination_key, price_minor, currency
+             product_id, sku, combination_key, price_minor, currency,
+             image_media_id
            )
-           VALUES ($1, $2, $3, $4, $5::currency_code)
+           VALUES ($1, $2, $3, $4, $5::currency_code, $6)
            RETURNING id, product_id, sku, combination_key, price_minor,
-                     currency, enabled,
+                     currency, enabled, image_media_id,
                      created_at, updated_at`,
-          [productId, sku, combinationKey, dto.priceMinor, dto.currency],
+          [
+            productId,
+            sku,
+            combinationKey,
+            dto.priceMinor,
+            dto.currency,
+            imageMediaId,
+          ],
         );
         const variant = result.rows[0];
         for (const selection of selections) {
@@ -140,6 +157,7 @@ export class MarketplaceProductVariantService {
             ],
           );
         }
+        await this.verification.requireReverification(client, productId);
         await this.audit.record(
           {
             actorId: userId,
@@ -173,7 +191,7 @@ export class MarketplaceProductVariantService {
     );
     const variants = await this.database.query<VariantRow>(
       `SELECT id, product_id, sku, combination_key, enabled,
-              price_minor, currency,
+              price_minor, currency, image_media_id,
               created_at, updated_at
        FROM marketplace_product_variants
        WHERE product_id = $1
@@ -217,7 +235,7 @@ export class MarketplaceProductVariantService {
     );
     const variant = await this.database.query<VariantRow>(
       `SELECT id, product_id, sku, combination_key, enabled,
-              price_minor, currency,
+              price_minor, currency, image_media_id,
               created_at, updated_at
        FROM marketplace_product_variants
        WHERE product_id = $1 AND id = $2`,
@@ -280,7 +298,7 @@ export class MarketplaceProductVariantService {
         );
         const currentResult = await client.query<VariantRow>(
           `SELECT id, product_id, sku, combination_key, enabled,
-                  price_minor, currency,
+                  price_minor, currency, image_media_id,
                   created_at, updated_at
            FROM marketplace_product_variants
            WHERE product_id = $1 AND id = $2
@@ -294,7 +312,18 @@ export class MarketplaceProductVariantService {
         if (dto.currency !== undefined) {
           await this.requireCurrency(client, dto.currency);
         }
+        const imageMediaId =
+          dto.imageMediaId === undefined
+            ? undefined
+            : await this.validateVariantImage(
+                client,
+                productId,
+                dto.imageMediaId,
+              );
 
+        const previousSelections = requestedSelections === undefined
+          ? undefined
+          : await this.readSelectionIds(client, productId, variantId);
         let selections: VariantAttributeSelectionDto[];
         let combinationKey = current.combination_key;
         if (requestedSelections !== undefined) {
@@ -312,10 +341,11 @@ export class MarketplaceProductVariantService {
           `UPDATE marketplace_product_variants
            SET sku = $1, combination_key = $2, enabled = $3,
                price_minor = $4, currency = $5::currency_code,
+               image_media_id = $6,
                updated_at = now()
-           WHERE product_id = $6 AND id = $7
+           WHERE product_id = $7 AND id = $8
            RETURNING id, product_id, sku, combination_key, enabled,
-                     price_minor, currency,
+                     price_minor, currency, image_media_id,
                      created_at, updated_at`,
           [
             sku ?? current.sku,
@@ -323,6 +353,7 @@ export class MarketplaceProductVariantService {
             dto.enabled ?? current.enabled,
             dto.priceMinor ?? this.toSafeMinor(current.price_minor),
             dto.currency ?? current.currency,
+            imageMediaId === undefined ? current.image_media_id : imageMediaId,
             productId,
             variantId,
           ],
@@ -348,6 +379,23 @@ export class MarketplaceProductVariantService {
             );
           }
         }
+        const updatedVariant = result.rows[0];
+        const selectionsChanged =
+          requestedSelections !== undefined &&
+          JSON.stringify(this.sortSelections(previousSelections ?? [])) !==
+            JSON.stringify(this.sortSelections(requestedSelections));
+        const changed =
+          current.sku !== updatedVariant.sku ||
+          current.combination_key !== updatedVariant.combination_key ||
+          current.enabled !== updatedVariant.enabled ||
+          this.toSafeMinor(current.price_minor) !==
+            this.toSafeMinor(updatedVariant.price_minor) ||
+          current.currency !== updatedVariant.currency ||
+            current.image_media_id !== updatedVariant.image_media_id ||
+          selectionsChanged;
+        if (changed) {
+          await this.verification.requireReverification(client, productId);
+        }
         await this.audit.record(
           {
             actorId: userId,
@@ -359,6 +407,7 @@ export class MarketplaceProductVariantService {
               sku: current.sku,
               priceMinor: this.toSafeMinor(current.price_minor),
               currency: current.currency,
+              imageMediaId: current.image_media_id,
               enabled: current.enabled,
               combinationKey: current.combination_key,
             },
@@ -367,6 +416,7 @@ export class MarketplaceProductVariantService {
               sku: result.rows[0].sku,
               priceMinor: this.toSafeMinor(result.rows[0].price_minor),
               currency: result.rows[0].currency,
+              imageMediaId: result.rows[0].image_media_id,
               enabled: result.rows[0].enabled,
               combinationKey: result.rows[0].combination_key,
             },
@@ -392,7 +442,7 @@ export class MarketplaceProductVariantService {
       );
       const result = await client.query<VariantRow>(
         `SELECT id, product_id, sku, combination_key, enabled,
-                price_minor, currency,
+                price_minor, currency, image_media_id,
                 created_at, updated_at
          FROM marketplace_product_variants
          WHERE product_id = $1 AND id = $2
@@ -413,6 +463,7 @@ export class MarketplaceProductVariantService {
          WHERE product_id = $1 AND id = $2`,
         [productId, variantId],
       );
+      await this.verification.requireReverification(client, productId);
       await this.audit.record(
         {
           actorId: userId,
@@ -441,7 +492,7 @@ export class MarketplaceProductVariantService {
   ): Promise<VariantAttributeSelectionDto[]> {
     if (!requested.length) {
       throw new BadRequestException(
-        'A variant requires a value for every product attribute',
+        'A variant requires a value for every assigned variant-defining attribute',
       );
     }
     const result = await client.query<{
@@ -471,6 +522,8 @@ export class MarketplaceProductVariantService {
          ON attribute_value.id = assignment_value.attribute_value_id
         AND attribute_value.attribute_id = assignment.attribute_id
        WHERE assignment.product_id = $1
+         AND attribute.variant_defining = true
+         AND attribute.attribute_type IN ('SELECT', 'MULTI_SELECT')
        ORDER BY assignment.attribute_id, assignment_value.attribute_value_id
        FOR SHARE OF assignment, product, category, attribute,
                     assignment_value, attribute_value`,
@@ -499,7 +552,7 @@ export class MarketplaceProductVariantService {
     }
     if (requested.length !== choicesByAttribute.size) {
       throw new BadRequestException(
-        'A variant must select exactly one value for every attribute assigned to the product',
+        'A variant must select exactly one value for every assigned variant-defining attribute',
       );
     }
     for (const selection of requested) {
@@ -527,7 +580,10 @@ export class MarketplaceProductVariantService {
               product.price_minor, product.currency
        FROM marketplace_products product
        JOIN marketplace_sellers seller ON seller.id = product.seller_id
-       WHERE seller.user_id = $1 AND product.id = $2
+       WHERE seller.user_id = $1
+         AND product.id = $2
+         AND seller.onboarding_status = 'APPROVED'
+         AND seller.kyc_status = 'VERIFIED'
        ${lock ? 'FOR UPDATE OF product' : ''}`,
       [userId, productId],
     );
@@ -554,6 +610,17 @@ export class MarketplaceProductVariantService {
     return result.rows;
   }
 
+  private sortSelections(
+    selections: VariantAttributeSelectionDto[],
+  ): VariantAttributeSelectionDto[] {
+    return [...selections]
+      .map((selection) => ({ ...selection }))
+      .sort((left, right) =>
+        left.attributeId.localeCompare(right.attributeId) ||
+        left.valueId.localeCompare(right.valueId),
+      );
+  }
+
   private async getVariantInTransaction(
     client: PoolClient,
     productId: string,
@@ -561,7 +628,7 @@ export class MarketplaceProductVariantService {
   ): Promise<MarketplaceProductVariant> {
     const result = await client.query<VariantRow>(
       `SELECT id, product_id, sku, combination_key, enabled,
-              price_minor, currency,
+              price_minor, currency, image_media_id,
               created_at, updated_at
        FROM marketplace_product_variants
        WHERE product_id = $1 AND id = $2`,
@@ -617,6 +684,7 @@ export class MarketplaceProductVariantService {
       priceMinor: this.toSafeMinor(variant.price_minor),
       currency: variant.currency,
       enabled: variant.enabled,
+      imageMediaId: variant.image_media_id,
       createdAt: variant.created_at,
       updatedAt: variant.updated_at,
       attributeValues: selectionsByVariant.get(variant.id) ?? [],
@@ -699,6 +767,31 @@ export class MarketplaceProductVariantService {
     if (!result.rows[0]?.valid) {
       throw new BadRequestException('Currency is not supported');
     }
+  }
+
+  private async validateVariantImage(
+    client: PoolClient,
+    productId: string,
+    mediaId: string | null | undefined,
+  ): Promise<string | null> {
+    if (!mediaId) {
+      return null;
+    }
+    const result = await client.query<{ id: string }>(
+      `SELECT id
+       FROM marketplace_product_media
+       WHERE id = $1
+         AND product_id = $2
+         AND media_type = 'IMAGE'
+       FOR SHARE`,
+      [mediaId, productId],
+    );
+    if (!result.rows[0]) {
+      throw new BadRequestException(
+        'Variant images must be uploaded images belonging to this product',
+      );
+    }
+    return mediaId;
   }
 
   private async withUniqueConflict<T>(work: () => Promise<T>): Promise<T> {

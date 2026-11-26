@@ -53,6 +53,7 @@ describe('MarketplaceOrderService foundation', () => {
     price_minor: '1500',
     currency: 'USD',
     enabled: true,
+    available_quantity: '6',
   };
   const simplePricing = {
     id: product.id,
@@ -62,6 +63,10 @@ describe('MarketplaceOrderService foundation', () => {
     has_variants: false,
     status: 'LIVE',
     enabled: true,
+    onboarding_status: 'APPROVED',
+    kyc_status: 'VERIFIED',
+    risk_status: 'NORMAL',
+    category_enabled: true,
   };
   const variantPricing = {
     id: product.id,
@@ -71,6 +76,10 @@ describe('MarketplaceOrderService foundation', () => {
     has_variants: true,
     status: 'LIVE',
     enabled: true,
+    onboarding_status: 'APPROVED',
+    kyc_status: 'VERIFIED',
+    risk_status: 'NORMAL',
+    category_enabled: true,
   };
   const attributes = [{
     attribute_id: 'attribute-id',
@@ -83,6 +92,7 @@ describe('MarketplaceOrderService foundation', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    client.query.mockReset();
     database.withTransaction.mockImplementation(
       (work: (value: typeof client) => unknown) => work(client),
     );
@@ -1145,7 +1155,7 @@ describe('MarketplaceOrderService foundation', () => {
 
     const statements = client.query.mock.calls.map(([query]) => String(query));
     expect(statements.join('\n')).not.toMatch(
-      /ecommerce_|stock_quantity|marketplace_product_inventory|reserved_quantity|on_hand_quantity/i,
+      /ecommerce_|stock_quantity/i,
     );
   });
 

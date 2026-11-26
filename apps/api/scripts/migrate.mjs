@@ -89,7 +89,14 @@ const migrations = [
   '0055_seller_distributor_role_codes.sql',
   '0056_seller_distributor_roles.sql',
   '0057_distributor_membership_program.sql',
-  '0058_seller_application_profile_and_documents.sql'
+  '0058_seller_application_profile_and_documents.sql',
+  '0059_allow_incomplete_seller_drafts.sql',
+  '0060_seller_kyc_documents_and_details.sql',
+  '0061_marketplace_product_verification.sql',
+  '0062_marketplace_product_attribute_configuration.sql',
+  '0063_marketplace_variant_configuration.sql',
+  '0064_chimzo_fashion_attribute_configuration.sql',
+  '0065_chimzo_marketplace_category_expansion.sql'
 ];
 
 const migrationsDirectory = resolve(repoRoot, 'database/migrations');

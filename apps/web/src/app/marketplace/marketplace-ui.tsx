@@ -290,9 +290,15 @@ export function MarketplaceProductDetail({ productId }: { productId: string }) {
   const priceMinor = product?.hasVariants ? selectedVariant?.priceMinor : product?.priceMinor;
   const currency = product?.hasVariants ? selectedVariant?.currency : product?.currency;
   const pricingAvailable = priceMinor !== null && priceMinor !== undefined && currency !== null && currency !== undefined;
+  const displayImageUrl = selectedVariant?.imageUrl ?? product?.imageUrl;
+  const variantStockAvailable =
+    !product?.hasVariants ||
+    (selectedVariant !== undefined &&
+      selectedVariant.availableQuantity >= quantity &&
+      selectedVariant.availableQuantity > 0);
 
   async function addToCart() {
-    if (!product || !pricingAvailable || (product.hasVariants && !selectedVariant)) return;
+    if (!product || !pricingAvailable || !variantStockAvailable) return;
     setAdding(true);
     setError(null);
     setNotice(null);
@@ -320,7 +326,7 @@ export function MarketplaceProductDetail({ productId }: { productId: string }) {
       ) : product ? (
         <div className="grid gap-8 lg:grid-cols-[1.1fr_0.9fr]">
           <div className="relative flex min-h-72 items-end overflow-hidden rounded-xl border border-[#E8EEF6] bg-[#F5F7FB] p-7">
-            {product.imageUrl && <img src={product.imageUrl} alt={product.name} className="pointer-events-none absolute inset-0 h-full w-full object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
+            {displayImageUrl && <img src={displayImageUrl} alt={product.name} className="pointer-events-none absolute inset-0 h-full w-full object-cover" onError={(event) => { event.currentTarget.style.display = "none"; }} />}
             <span className="rounded-full border border-[#E8EEF6] bg-white px-4 py-2 text-sm font-semibold text-[#334155]">{product.categoryName}</span>
           </div>
           <section className={panelClass}>
@@ -337,15 +343,15 @@ export function MarketplaceProductDetail({ productId }: { productId: string }) {
                 {product.variants.length ? (
                   <div className="space-y-2">
                     {product.variants.map((variant) => (
-                      <label key={variant.id} className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${selectedVariantId === variant.id ? 'border-[#00D4A3] bg-[#00D4A3]/10' : 'border-[#E8EEF6] hover:border-[#94A3B8]'}`}>
-                        <input type="radio" name="marketplace-variant" value={variant.id} checked={selectedVariantId === variant.id} onChange={() => { setSelectedVariantId(variant.id); setNotice(null); }} className="mt-1 accent-[#00D4A3]" />
+                      <label key={variant.id} className={`flex items-start gap-3 rounded-2xl border p-4 transition ${variant.availableQuantity > 0 ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'} ${selectedVariantId === variant.id ? 'border-[#00D4A3] bg-[#00D4A3]/10' : 'border-[#E8EEF6] hover:border-[#94A3B8]'}`}>
+                        <input type="radio" name="marketplace-variant" value={variant.id} checked={selectedVariantId === variant.id} disabled={variant.availableQuantity < 1} onChange={() => { setSelectedVariantId(variant.id); setNotice(null); }} className="mt-1 accent-[#00D4A3]" />
                         <span className="min-w-0 flex-1">
                           <span className="block font-semibold text-[#08205B]">
                             {variant.attributeValues.length
                               ? variant.attributeValues.map((selection) => `${selection.attributeName}: ${selection.value}`).join(' · ')
                               : 'Available variant'}
                           </span>
-                          <span className="mt-1 block text-xs text-[#64748B]">SKU {variant.sku}</span>
+                          <span className="mt-1 block text-xs text-[#64748B]">SKU {variant.sku} · {variant.availableQuantity > 0 ? `${variant.availableQuantity} available` : 'Out of stock'}</span>
                         </span>
                         <span className="text-sm font-bold text-[#08205B]">{formatMoney(variant.priceMinor, variant.currency)}</span>
                       </label>
@@ -359,13 +365,16 @@ export function MarketplaceProductDetail({ productId }: { productId: string }) {
 
             <label htmlFor="product-quantity" className="mt-6 block text-sm font-semibold text-white">Quantity</label>
             <input id="product-quantity" type="number" min={1} max={2147483647} step={1} value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} className="mt-2 min-h-11 w-28 rounded-lg border border-[#CBD5E1] bg-white px-3 text-[#08205B] outline-none focus:border-[#00D4A3]" />
+            {product.hasVariants && selectedVariant && quantity > selectedVariant.availableQuantity && (
+              <p className="mt-2 text-sm text-amber-700">Only {selectedVariant.availableQuantity} of this combination are available.</p>
+            )}
             {error && <p role="alert" className="mt-4 text-sm text-rose-200">{error}</p>}
             {notice && <p role="status" className="mt-4 text-sm font-semibold text-[#00D4A3]">{notice} <Link href="/marketplace/cart" className="underline">View cart</Link></p>}
             <div className="mt-6">
               {authLoading ? (
                 <p className="text-sm text-[#E8EEF6]/65">Checking your session…</p>
               ) : isAuthenticated ? (
-                <button type="button" onClick={() => void addToCart()} disabled={adding || !pricingAvailable || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 2147483647 || (product.hasVariants && (!selectedVariant || product.variants.length === 0))} className={actionClass}>
+                <button type="button" onClick={() => void addToCart()} disabled={adding || !pricingAvailable || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 2147483647 || !variantStockAvailable || (product.hasVariants && product.variants.length === 0)} className={actionClass}>
                   {adding ? 'Adding…' : 'Add to cart'}
                 </button>
               ) : (

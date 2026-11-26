@@ -1,6 +1,5 @@
 import { FinanceModule } from './modules/finance/finance.module';
 import { Global, Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
@@ -25,7 +24,6 @@ import { MarketplaceCustomerAddressesModule } from './modules/marketplace-custom
 @Module({
   imports: [
     FinanceModule,
-    ConfigModule.forRoot({ isGlobal: true, cache: true, expandVariables: true }),
     ThrottlerModule.forRoot({ throttlers: [{ ttl: 60_000, limit: 100 }] }),
     DatabaseModule,
     AuditModule,

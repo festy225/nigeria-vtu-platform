@@ -7,6 +7,8 @@ import {
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../../infrastructure/database/database.service';
 import { AuditService } from '../audit/audit.service';
+import { ProductVerificationService } from './product-verification.service';
+import type { MarketplaceProductAttributeType } from './marketplace-attribute.types';
 import type { CreateMarketplaceAttributeDto } from './dto/create-marketplace-attribute.dto';
 import type { UpdateMarketplaceAttributeDto } from './dto/update-marketplace-attribute.dto';
 import type { CreateMarketplaceAttributeValueDto } from './dto/create-marketplace-attribute-value.dto';
@@ -17,6 +19,10 @@ export interface MarketplaceAttributeRow {
   category_id: string;
   code: string;
   name: string;
+  description: string | null;
+  attribute_type: MarketplaceProductAttributeType;
+  required: boolean;
+  variant_defining: boolean;
   enabled: boolean;
   sort_order: number;
   created_at: Date;
@@ -39,6 +45,7 @@ export class MarketplaceAttributeService {
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
+    private readonly verification: ProductVerificationService,
   ) {}
 
   async listEnabledCategoryAttributes(
@@ -46,7 +53,8 @@ export class MarketplaceAttributeService {
   ): Promise<MarketplaceAttributeRow[]> {
     await this.requireEnabledCategory(categoryId);
     const result = await this.database.query<MarketplaceAttributeRow>(
-      `SELECT id, category_id, code, name, enabled, sort_order,
+      `SELECT id, category_id, code, name, description, attribute_type,
+              required, variant_defining, enabled, sort_order,
               created_at, updated_at
        FROM marketplace_product_attributes
        WHERE category_id = $1 AND enabled = true
@@ -61,7 +69,9 @@ export class MarketplaceAttributeService {
   ): Promise<MarketplaceAttributeRow[]> {
     const result = await this.database.query<MarketplaceAttributeRow>(
       `SELECT attribute.id, attribute.category_id, attribute.code,
-              attribute.name, attribute.enabled, attribute.sort_order,
+              attribute.name, attribute.description, attribute.attribute_type,
+              attribute.required, attribute.variant_defining,
+              attribute.enabled, attribute.sort_order,
               attribute.created_at, attribute.updated_at
        FROM marketplace_product_attributes attribute
        JOIN marketplace_product_categories category
@@ -89,6 +99,10 @@ export class MarketplaceAttributeService {
   ): Promise<MarketplaceAttributeRow> {
     const code = this.requiredValue(dto.code, 'Attribute code').toLowerCase();
     const name = this.requiredValue(dto.name, 'Attribute name');
+    this.validateVariantDefining(
+      dto.variantDefining ?? false,
+      dto.attributeType,
+    );
     return this.withUniqueConflict('An attribute with this code or name already exists', () =>
       this.database.withTransaction(async (client) => {
         await this.lockAttributeConfiguration(client);
@@ -97,14 +111,28 @@ export class MarketplaceAttributeService {
 
         const result = await client.query<MarketplaceAttributeRow>(
           `INSERT INTO marketplace_product_attributes (
-             category_id, code, name, sort_order
+             category_id, code, name, description, attribute_type,
+               required, variant_defining, sort_order
            )
-           VALUES ($1, $2, $3, $4)
-           RETURNING id, category_id, code, name, enabled, sort_order,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING id, category_id, code, name, description,
+                       attribute_type, required, variant_defining, enabled, sort_order,
                      created_at, updated_at`,
-          [categoryId, code, name, dto.sortOrder ?? 0],
+          [
+            categoryId,
+            code,
+            name,
+            dto.description?.trim() || null,
+            dto.attributeType,
+            dto.required ?? false,
+            dto.variantDefining ?? false,
+            dto.sortOrder ?? 0,
+          ],
         );
         const attribute = result.rows[0];
+        if (attribute.required) {
+          await this.reverifyCategoryProducts(client, categoryId);
+        }
         await this.audit.record(
           {
             actorId,
@@ -133,6 +161,10 @@ export class MarketplaceAttributeService {
       dto.name === undefined
         ? undefined
         : this.requiredValue(dto.name, 'Attribute name');
+    const description =
+      dto.description === undefined
+        ? undefined
+        : dto.description?.trim() || null;
     return this.withUniqueConflict('An attribute with this code or name already exists', () =>
       this.database.withTransaction(async (client) => {
         await this.lockAttributeConfiguration(client);
@@ -145,23 +177,57 @@ export class MarketplaceAttributeService {
           name ?? current.name,
           attributeId,
         );
+        const attributeType = dto.attributeType ?? current.attribute_type;
+        const variantDefining =
+          dto.variantDefining ?? current.variant_defining;
+        this.validateVariantDefining(variantDefining, attributeType);
+        if (current.variant_defining && !variantDefining) {
+          const used = await client.query<{ used: boolean }>(
+            `SELECT EXISTS (
+               SELECT 1
+               FROM marketplace_product_variant_attribute_values
+               WHERE attribute_id = $1
+             ) AS used`,
+            [attributeId],
+          );
+          if (used.rows[0]?.used) {
+            throw new ConflictException(
+              'An attribute used by product variants cannot stop defining variants',
+            );
+          }
+        }
 
         const result = await client.query<MarketplaceAttributeRow>(
           `UPDATE marketplace_product_attributes
-           SET code = $1, name = $2, enabled = $3, sort_order = $4,
+           SET code = $1, name = $2, description = $3, attribute_type = $4,
+               required = $5, enabled = $6, variant_defining = $7,
+               sort_order = $8,
                updated_at = now()
-           WHERE id = $5
-           RETURNING id, category_id, code, name, enabled, sort_order,
+           WHERE id = $9
+           RETURNING id, category_id, code, name, description,
+                     attribute_type, required, variant_defining, enabled, sort_order,
                      created_at, updated_at`,
           [
             code ?? current.code,
             name ?? current.name,
+            description === undefined ? current.description : description,
+            attributeType,
+            dto.required ?? current.required,
             dto.enabled ?? current.enabled,
+            variantDefining,
             dto.sortOrder ?? current.sort_order,
             attributeId,
           ],
         );
         const attribute = result.rows[0];
+        if (
+          attribute.attribute_type !== current.attribute_type ||
+          attribute.required !== current.required ||
+          attribute.variant_defining !== current.variant_defining ||
+          attribute.enabled !== current.enabled
+        ) {
+          await this.reverifyCategoryProducts(client, current.category_id);
+        }
         await this.audit.record(
           {
             actorId,
@@ -215,11 +281,17 @@ export class MarketplaceAttributeService {
     dto: CreateMarketplaceAttributeValueDto,
   ): Promise<MarketplaceAttributeValueRow> {
     const code = this.requiredValue(dto.code, 'Attribute value code').toLowerCase();
-    const value = this.requiredValue(dto.value, 'Attribute value');
+    let value = this.requiredValue(dto.value, 'Attribute value');
     return this.withUniqueConflict('An attribute value with this code or value already exists', () =>
       this.database.withTransaction(async (client) => {
         await this.lockAttributeConfiguration(client);
-        await this.getEnabledAttribute(attributeId, client);
+        const attribute = await this.getEnabledAttribute(attributeId, client);
+        if (attribute.attribute_type === 'BOOLEAN') {
+          value = value.toLowerCase();
+          if (value !== 'true' && value !== 'false') {
+            throw new BadRequestException('Boolean allowed values must be true or false');
+          }
+        }
         await this.ensureValueAvailable(client, attributeId, code, value);
 
         const result = await client.query<MarketplaceAttributeValueRow>(
@@ -256,7 +328,7 @@ export class MarketplaceAttributeService {
       dto.code === undefined
         ? undefined
         : this.requiredValue(dto.code, 'Attribute value code').toLowerCase();
-    const value =
+    let value =
       dto.value === undefined
         ? undefined
         : this.requiredValue(dto.value, 'Attribute value');
@@ -264,7 +336,13 @@ export class MarketplaceAttributeService {
       this.database.withTransaction(async (client) => {
         await this.lockAttributeConfiguration(client);
         const current = await this.getValueForUpdate(client, valueId);
-        await this.getEnabledAttribute(current.attribute_id, client);
+        const attribute = await this.getEnabledAttribute(current.attribute_id, client);
+        if (attribute.attribute_type === 'BOOLEAN' && value !== undefined) {
+          value = value.toLowerCase();
+          if (value !== 'true' && value !== 'false') {
+            throw new BadRequestException('Boolean allowed values must be true or false');
+          }
+        }
         await this.ensureValueAvailable(
           client,
           current.attribute_id,
@@ -272,6 +350,18 @@ export class MarketplaceAttributeService {
           value ?? current.value,
           valueId,
         );
+        if (
+          (code !== undefined && code !== current.code) ||
+          (value !== undefined && value !== current.value) ||
+          (dto.enabled !== undefined && dto.enabled !== current.enabled)
+        ) {
+          await this.reverifyProductsUsingValue(
+            client,
+            current.id,
+            current.attribute_id,
+            current.value,
+          );
+        }
 
         const result = await client.query<MarketplaceAttributeValueRow>(
           `UPDATE marketplace_product_attribute_values
@@ -328,7 +418,9 @@ export class MarketplaceAttributeService {
   ): Promise<MarketplaceAttributeRow> {
     const result = await client.query<MarketplaceAttributeRow>(
       `SELECT attribute.id, attribute.category_id, attribute.code,
-              attribute.name, attribute.enabled, attribute.sort_order,
+              attribute.name, attribute.description, attribute.attribute_type,
+              attribute.required, attribute.variant_defining,
+              attribute.enabled, attribute.sort_order,
               attribute.created_at, attribute.updated_at
        FROM marketplace_product_attributes attribute
        WHERE attribute.id = $1
@@ -347,7 +439,9 @@ export class MarketplaceAttributeService {
   ): Promise<MarketplaceAttributeRow> {
     const result = await this.database.query<MarketplaceAttributeRow>(
       `SELECT attribute.id, attribute.category_id, attribute.code,
-              attribute.name, attribute.enabled, attribute.sort_order,
+              attribute.name, attribute.description, attribute.attribute_type,
+              attribute.required, attribute.variant_defining,
+              attribute.enabled, attribute.sort_order,
               attribute.created_at, attribute.updated_at
        FROM marketplace_product_attributes attribute
        JOIN marketplace_product_categories category
@@ -369,7 +463,9 @@ export class MarketplaceAttributeService {
     const query = client ? client.query.bind(client) : this.database.query.bind(this.database);
     const result = await query<MarketplaceAttributeRow>(
       `SELECT attribute.id, attribute.category_id, attribute.code,
-              attribute.name, attribute.enabled, attribute.sort_order,
+              attribute.name, attribute.description, attribute.attribute_type,
+              attribute.required, attribute.variant_defining,
+              attribute.enabled, attribute.sort_order,
               attribute.created_at, attribute.updated_at
        FROM marketplace_product_attributes attribute
        JOIN marketplace_product_categories category
@@ -456,12 +552,76 @@ export class MarketplaceAttributeService {
     );
   }
 
+  private async reverifyCategoryProducts(
+    client: PoolClient,
+    categoryId: string,
+  ): Promise<void> {
+    const result = await client.query<{ id: string }>(
+      `SELECT id
+       FROM marketplace_products
+       WHERE category_id = $1 AND status IN ('APPROVED', 'LIVE')
+       ORDER BY id
+       FOR UPDATE`,
+      [categoryId],
+    );
+    for (const product of result.rows) {
+      await this.verification.requireReverification(client, product.id);
+    }
+  }
+
+  private async reverifyProductsUsingValue(
+    client: PoolClient,
+    valueId: string,
+    attributeId: string,
+    value: string,
+  ): Promise<void> {
+    const result = await client.query<{ id: string }>(
+      `SELECT product.id
+       FROM marketplace_products product
+       WHERE product.status IN ('APPROVED', 'LIVE')
+         AND EXISTS (
+           SELECT 1
+           FROM marketplace_product_attribute_assignments assignment
+           LEFT JOIN marketplace_product_attribute_assignment_values selected
+             ON selected.product_id = assignment.product_id
+            AND selected.attribute_id = assignment.attribute_id
+           WHERE assignment.product_id = product.id
+             AND assignment.attribute_id = $2
+             AND (
+               selected.attribute_value_id = $1
+               OR assignment.text_value = $3
+             )
+         )
+       ORDER BY product.id
+       FOR UPDATE OF product`,
+      [valueId, attributeId, value],
+    );
+    for (const product of result.rows) {
+      await this.verification.requireReverification(client, product.id);
+    }
+  }
+
   private requiredValue(value: string, label: string): string {
     const trimmed = value.trim();
     if (!trimmed) {
       throw new BadRequestException(`${label} is required`);
     }
     return trimmed;
+  }
+
+  private validateVariantDefining(
+    variantDefining: boolean,
+    attributeType: MarketplaceProductAttributeType,
+  ): void {
+    if (
+      variantDefining &&
+      attributeType !== 'SELECT' &&
+      attributeType !== 'MULTI_SELECT'
+    ) {
+      throw new BadRequestException(
+        'Only select attributes can define product variants',
+      );
+    }
   }
 
   private async withUniqueConflict<T>(
@@ -488,6 +648,10 @@ export class MarketplaceAttributeService {
       categoryId: attribute.category_id,
       code: attribute.code,
       name: attribute.name,
+      description: attribute.description,
+      attributeType: attribute.attribute_type,
+      required: attribute.required,
+      variantDefining: attribute.variant_defining,
       enabled: attribute.enabled,
       sortOrder: attribute.sort_order,
     };

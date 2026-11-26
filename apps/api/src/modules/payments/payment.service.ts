@@ -773,6 +773,7 @@ if (response.status !== 'PENDING') {
         request.orderId,
       );
       this.validateMarketplaceOrderForPayment(order);
+      await this.requireAvailableMarketplaceOrderProducts(client, order.id);
 
       const existing = await this.findMarketplacePaymentForOrder(
         client,
@@ -794,6 +795,7 @@ if (response.status !== 'PENDING') {
         request.orderId,
       );
       this.validateMarketplaceOrderForPayment(order);
+      await this.requireAvailableMarketplaceOrderProducts(client, order.id);
 
       const existing = await this.findMarketplacePaymentForOrder(
         client,
@@ -1939,6 +1941,7 @@ if (response.status !== 'PENDING') {
       payment.marketplace_order_id,
     );
     this.validateMarketplaceOrderForPayment(order);
+    await this.requireAvailableMarketplaceOrderProducts(client, order.id);
 
     const orderAmountMinor = Number(order.total_minor);
     if (
@@ -2028,6 +2031,36 @@ if (response.status !== 'PENDING') {
     if (amountMinor === 0) {
       throw new BadRequestException(
         'Zero-total marketplace orders cannot be paid until a payment policy is defined',
+      );
+    }
+  }
+
+  private async requireAvailableMarketplaceOrderProducts(
+    client: PoolClient,
+    orderId: string,
+  ): Promise<void> {
+    const result = await client.query<{ id: string }>(
+      `SELECT item.id
+       FROM marketplace_order_items item
+       JOIN marketplace_products product ON product.id = item.product_id
+       JOIN marketplace_product_categories category
+         ON category.id = product.category_id
+       JOIN marketplace_sellers seller ON seller.id = product.seller_id
+       WHERE item.order_id = $1
+         AND NOT (
+           product.status = 'LIVE'
+           AND product.enabled = true
+           AND category.enabled = true
+           AND seller.onboarding_status = 'APPROVED'
+           AND seller.kyc_status = 'VERIFIED'
+           AND seller.risk_status IN ('NORMAL', 'WATCH')
+         )
+       LIMIT 1`,
+      [orderId],
+    );
+    if (result.rows[0]) {
+      throw new ConflictException(
+        'This marketplace order contains a product that is no longer available',
       );
     }
   }

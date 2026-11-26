@@ -15,6 +15,10 @@ interface ProductPricingContext {
   has_variants: boolean;
   status: string;
   enabled: boolean;
+  onboarding_status: string;
+  kyc_status: string;
+  risk_status: string;
+  category_enabled: boolean;
 }
 
 interface VariantPricingRow {
@@ -23,6 +27,7 @@ interface VariantPricingRow {
   price_minor: string | number;
   currency: CurrencyCode | null;
   enabled: boolean;
+  available_quantity: string | number;
 }
 
 export interface MarketplaceResolvedPrice {
@@ -34,6 +39,7 @@ export interface MarketplaceResolvedVariantPrice
   extends MarketplaceResolvedPrice {
   id: string;
   sku: string;
+  availableQuantity: number;
 }
 
 @Injectable()
@@ -82,10 +88,16 @@ export class MarketplacePriceResolver {
     }
 
     const result = await client.query<VariantPricingRow>(
-      `SELECT id, sku, price_minor, currency, enabled
-       FROM marketplace_product_variants
-       WHERE product_id = $1 AND id = $2
-       FOR SHARE`,
+      `SELECT variant.id, variant.sku, variant.price_minor,
+              variant.currency, variant.enabled,
+              COALESCE(inventory.on_hand_quantity, 0)
+                - COALESCE(inventory.reserved_quantity, 0) AS available_quantity
+       FROM marketplace_product_variants variant
+       LEFT JOIN marketplace_product_inventory inventory
+         ON inventory.product_id = variant.product_id
+        AND inventory.variant_id = variant.id
+       WHERE variant.product_id = $1 AND variant.id = $2
+       FOR SHARE OF variant`,
       [productId, variantId],
     );
     const variant = result.rows[0];
@@ -106,6 +118,7 @@ export class MarketplacePriceResolver {
       priceMinor: this.toSafeMinor(variant.price_minor),
       currency: variant.currency,
       sku: variant.sku,
+      availableQuantity: this.toSafeQuantity(variant.available_quantity),
     };
   }
 
@@ -117,12 +130,17 @@ export class MarketplacePriceResolver {
     const result = await client.query<ProductPricingContext>(
       `SELECT product.id, product.seller_id, product.status, product.enabled,
               product.price_minor, product.currency,
+              seller.onboarding_status, seller.kyc_status, seller.risk_status,
+              category.enabled AS category_enabled,
               EXISTS (
                 SELECT 1
                 FROM marketplace_product_variants variant
                 WHERE variant.product_id = product.id
               ) AS has_variants
        FROM marketplace_products product
+       JOIN marketplace_sellers seller ON seller.id = product.seller_id
+       JOIN marketplace_product_categories category
+         ON category.id = product.category_id
        WHERE product.id = $1 AND product.seller_id = $2
        FOR SHARE OF product`,
       [productId, expectedSellerId],
@@ -131,7 +149,14 @@ export class MarketplacePriceResolver {
     if (!product) {
       throw new NotFoundException('Marketplace product not found');
     }
-    if (product.status !== 'LIVE' || !product.enabled) {
+    if (
+      product.status !== 'LIVE' ||
+      !product.enabled ||
+      product.onboarding_status !== 'APPROVED' ||
+      product.kyc_status !== 'VERIFIED' ||
+      !['NORMAL', 'WATCH'].includes(product.risk_status) ||
+      !product.category_enabled
+    ) {
       throw new ConflictException('Marketplace product is not available');
     }
     return product;
@@ -145,5 +170,15 @@ export class MarketplacePriceResolver {
       );
     }
     return amount;
+  }
+
+  private toSafeQuantity(value: string | number): number {
+    const quantity = typeof value === 'number' ? value : Number(value);
+    if (!Number.isSafeInteger(quantity) || quantity < 0) {
+      throw new ConflictException(
+        'Stored marketplace variant inventory is outside the supported range',
+      );
+    }
+    return quantity;
   }
 }

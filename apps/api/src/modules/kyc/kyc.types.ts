@@ -15,6 +15,7 @@ export interface KycVerificationRecord {
   providerReference: string | null;
   submittedAt: Date | null;
   verifiedAt: Date | null;
+  reviewerNote: string | null;
   createdAt: Date;
   updatedAt: Date;
 }

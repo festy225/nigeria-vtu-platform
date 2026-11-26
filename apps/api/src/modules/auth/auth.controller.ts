@@ -39,8 +39,8 @@ export class AuthController {
   }
 
   @Get('me')
-  me(@CurrentUser() user: AuthenticatedUser) {
-    return { user };
+  async me(@CurrentUser() user: AuthenticatedUser) {
+    return { user: await this.auth.currentUser(user.id) };
   }
 
   @Post('logout')

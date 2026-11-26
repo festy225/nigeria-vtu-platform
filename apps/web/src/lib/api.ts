@@ -190,9 +190,7 @@ export interface AdminPendingSellerMembershipPayment {
 export interface AdminKycVerification {
   id: string;
   seller_id: string;
-  user_id: string;
   status: string;
-  provider_reference: string | null;
   submitted_at: string | null;
   verified_at: string | null;
   created_at: string;
@@ -200,6 +198,88 @@ export interface AdminKycVerification {
   business_name: string;
   onboarding_status: string;
   kyc_status: string;
+}
+
+export type SellerKycStatus =
+  | 'PENDING'
+  | 'IN_REVIEW'
+  | 'VERIFIED'
+  | 'REJECTED'
+  | 'MORE_INFORMATION_REQUIRED';
+
+export interface SellerKycVerification {
+  id: string;
+  status: SellerKycStatus;
+  submittedAt: string | null;
+  verifiedAt: string | null;
+  reviewerNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SellerKycDetailsPayload {
+  legalName: string;
+  identityDocumentType: string;
+  addressLine: string;
+  city: string;
+  stateProvince: string;
+  postalCode?: string;
+  countryCode: string;
+}
+
+export interface SellerKycDetails {
+  legal_name: string;
+  identity_document_type: string;
+  address_line: string;
+  city: string;
+  state_province: string;
+  postal_code: string | null;
+  country_code: string;
+  submitted_at: string | null;
+}
+
+export type SellerKycDocumentType = SellerApplicationDocumentType;
+
+export interface SellerKycDocument {
+  id: string;
+  document_type: SellerKycDocumentType;
+  original_filename: string;
+  mime_type: string;
+  size_bytes: number | string;
+  verification_status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
+  reviewer_note: string | null;
+  reviewed_at: string | null;
+  uploaded_at: string;
+}
+
+export interface AdminKycApplication {
+  id: string;
+  seller_id: string;
+  status: SellerKycStatus;
+  submitted_at: string | null;
+  verified_at: string | null;
+  reviewer_note: string | null;
+  created_at: string;
+  updated_at: string;
+  business_name: string;
+  business_registration_status: SellerBusinessRegistrationStatus | null;
+  legal_name: string | null;
+  identity_document_type: string | null;
+  address_line: string | null;
+  city: string | null;
+  state_province: string | null;
+  postal_code: string | null;
+  country_code: string | null;
+  details_submitted_at: string | null;
+}
+
+export interface AdminKycAuditEvent {
+  id: string;
+  actor_id: string | null;
+  action: string;
+  previous_status: string | null;
+  next_status: string | null;
+  created_at: string;
 }
 
 export interface SellerMembershipPaymentIntent {
@@ -326,6 +406,8 @@ export interface MarketplaceCatalogVariant {
   sku: string;
   priceMinor: number;
   currency: CurrencyCode;
+  availableQuantity: number;
+  imageUrl: string | null;
   attributeValues: Array<{
     attributeId: string;
     attributeCode: string;
@@ -353,16 +435,144 @@ export interface SellerProduct {
   id: string;
   seller_id: string;
   category_id: string;
+  category_name?: string;
   name: string;
   description: string;
   image_url: string | null;
   price_minor: string | number | null;
   currency: CurrencyCode | null;
   status: string;
+  review_note?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
   enabled: boolean;
+  on_hand_quantity?: number | string | null;
+  reserved_quantity?: number | string | null;
+  variant_count?: number;
+  variant_price_ranges?: Array<{
+    currency: CurrencyCode;
+    minPriceMinor: number | string;
+    maxPriceMinor: number | string;
+  }> | null;
   created_at: string;
   updated_at: string;
 }
+
+export interface AdminMarketplaceProduct extends SellerProduct {
+  category_name: string;
+  parent_category_name: string | null;
+  submitted_at: string | null;
+  seller_business_name: string;
+  seller_store_name: string;
+  seller_store_slug: string;
+  seller_onboarding_status: string;
+  seller_kyc_status: string;
+  seller_risk_status: string;
+  attributes: Array<{ name: string; values: string[] }>;
+  variants: Array<{
+    sku: string;
+    priceMinor: string;
+    currency: CurrencyCode;
+    enabled: boolean;
+    onHandQuantity: number;
+    attributeValues: Array<{ attributeName: string; value: string }>;
+  }>;
+}
+
+export interface AdminMarketplaceProductsPage {
+  items: AdminMarketplaceProduct[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface MarketplaceProductCategory {
+  id: string;
+  name: string;
+  slug: string;
+  parent_id: string | null;
+  description?: string | null;
+  enabled?: boolean;
+  sort_order?: number;
+}
+
+export interface CreateSellerProductPayload {
+  categoryId: string;
+  name: string;
+  description: string;
+  priceMinor: number;
+  currency: CurrencyCode;
+  imageUrl?: string | null;
+}
+
+export type UpdateSellerProductPayload = Partial<CreateSellerProductPayload>;
+
+export interface MarketplaceProductAttribute {
+  id: string;
+  category_id: string;
+  code: string;
+  name: string;
+  description: string | null;
+  attribute_type: 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'NUMBER' | 'BOOLEAN';
+  required: boolean;
+  variant_defining: boolean;
+  enabled: boolean;
+  sort_order: number;
+}
+
+export interface MarketplaceProductAttributeValue {
+  id: string;
+  attribute_id: string;
+  code: string;
+  value: string;
+  enabled: boolean;
+  sort_order: number;
+}
+
+export interface SellerProductAttributeAssignment {
+  attributeId: string;
+  code: string;
+  name: string;
+  textValue?: string | null;
+  values: Array<{
+    id: string;
+    code: string;
+    value: string;
+  }>;
+}
+
+export interface SellerProductVariantAttributeValue {
+  attributeId: string;
+  attributeCode: string;
+  attributeName: string;
+  valueId: string;
+  valueCode: string;
+  value: string;
+}
+
+export interface SellerProductVariant {
+  id: string;
+  productId: string;
+  sku: string;
+  priceMinor: number;
+  currency: CurrencyCode;
+  enabled: boolean;
+  imageMediaId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  attributeValues: SellerProductVariantAttributeValue[];
+}
+
+export interface SellerProductInventory {
+  id: string | null;
+  productId: string;
+  variantId: string | null;
+  onHandQuantity: number;
+  reservedQuantity: number;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
 export interface SellerProductMedia {
   id: string;
   productId: string;
@@ -453,6 +663,7 @@ export interface MarketplaceCartItem {
   sku: string | null;
   variantAttributes: MarketplaceCatalogVariant['attributeValues'];
   quantity: number;
+  availableQuantity: number | null;
   unitPriceMinor: number;
   lineTotalMinor: number;
   currency: CurrencyCode;
@@ -525,6 +736,15 @@ type ApiEnvelope<T> = {
   errors?: string[];
 };
 
+function apiErrorMessage(
+  body: ApiEnvelope<unknown>,
+  fallback: string,
+): string {
+  return body.errors?.length
+    ? body.errors.join('; ')
+    : body.message ?? fallback;
+}
+
 export function readAuthStorage(): AuthStorage | null {
   if (typeof window === 'undefined') return null;
   const accessToken = window.sessionStorage.getItem('vtu_access_token');
@@ -564,7 +784,13 @@ export async function fetchJson<T>(path: string, init: RequestInit = {}): Promis
     }
   });
   const body = (await response.json().catch(() => ({}))) as ApiEnvelope<T>;
-  if (!response.ok) throw new ApiError(response.status, body.message ?? 'Request failed', body.errors);
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      apiErrorMessage(body, 'Request failed'),
+      body.errors,
+    );
+  }
   return (body.data === undefined ? body : body.data) as T;
 }
 
@@ -575,12 +801,21 @@ export async function authenticatedFetch<T>(path: string, init: RequestInit = {}
     if (error instanceof ApiError && error.status === 401) {
       const session = readAuthStorage();
       if (session?.refreshToken) {
+        let refreshed: AuthSessionResponse;
         try {
-          const refreshed = await api.refresh(session.refreshToken);
-          writeAuthStorage(refreshed);
-          return await fetchJson<T>(path, init);
+          refreshed = await api.refresh(session.refreshToken);
         } catch {
           clearAuthStorage();
+          throw error;
+        }
+        writeAuthStorage(refreshed);
+        try {
+          return await fetchJson<T>(path, init);
+        } catch (retryError) {
+          if (retryError instanceof ApiError && retryError.status === 401) {
+            clearAuthStorage();
+          }
+          throw retryError;
         }
       }
     }
@@ -601,7 +836,11 @@ async function fetchBlob(path: string): Promise<Blob> {
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as ApiEnvelope<unknown>;
-    throw new ApiError(response.status, body.message ?? 'Document download failed', body.errors);
+    throw new ApiError(
+      response.status,
+      apiErrorMessage(body, 'Document download failed'),
+      body.errors,
+    );
   }
   return response.blob();
 }
@@ -806,6 +1045,88 @@ passwordResetConfirm: (token: string, password: string) =>
   getSellerApplication: () =>
     authenticatedFetch<SellerApplication>('/sellers/application'),
 
+  initiateSellerKyc: () =>
+    authenticatedFetch<SellerKycVerification>('/sellers/kyc/application', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  getSellerKycStatus: () =>
+    authenticatedFetch<SellerKycVerification>('/sellers/kyc/application'),
+
+  getSellerKycDetails: () =>
+    authenticatedFetch<SellerKycDetails>('/sellers/kyc/details'),
+
+  saveSellerKycDetails: (payload: SellerKycDetailsPayload) =>
+    authenticatedFetch<SellerKycDetails>('/sellers/kyc/details', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  submitSellerKycForReview: () =>
+    authenticatedFetch<SellerKycVerification>(
+      '/sellers/kyc/application/submit',
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+
+  getSellerKycDocuments: () =>
+    authenticatedFetch<SellerKycDocument[]>(
+      '/sellers/kyc/application/documents',
+    ),
+
+  uploadSellerKycDocument: (
+    documentType: SellerKycDocumentType,
+    file: File,
+  ) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('documentType', documentType);
+    return authenticatedFetch<SellerKycDocument>(
+      '/sellers/kyc/application/documents',
+      { method: 'POST', body: form },
+    );
+  },
+
+  getAdminKycApplications: () =>
+    authenticatedFetch<AdminKycApplication[]>('/admin/kyc'),
+
+  getAdminKycDocuments: (verificationId: string) =>
+    authenticatedFetch<SellerKycDocument[]>(
+      `/admin/kyc/${encodeURIComponent(verificationId)}/documents`,
+    ),
+
+  downloadAdminKycDocument: (verificationId: string, documentId: string) =>
+    authenticatedBlobFetch(
+      `/admin/kyc/${encodeURIComponent(verificationId)}/documents/${encodeURIComponent(documentId)}/download`,
+    ),
+
+  reviewAdminKycDocument: (
+    verificationId: string,
+    documentId: string,
+    payload: { decision: 'ACCEPTED' | 'REJECTED'; note?: string },
+  ) =>
+    authenticatedFetch<SellerKycDocument>(
+      `/admin/kyc/${encodeURIComponent(verificationId)}/documents/${encodeURIComponent(documentId)}/review`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+
+  updateAdminKycStatus: (
+    verificationId: string,
+    payload: {
+      status: 'IN_REVIEW' | 'VERIFIED' | 'REJECTED' | 'MORE_INFORMATION_REQUIRED';
+      note?: string;
+    },
+  ) =>
+    authenticatedFetch<SellerKycVerification>(
+      `/admin/kyc/${encodeURIComponent(verificationId)}/status`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+
+  getAdminKycAudit: (verificationId: string) =>
+    authenticatedFetch<AdminKycAuditEvent[]>(
+      `/admin/kyc/${encodeURIComponent(verificationId)}/audit`,
+    ),
+
   getSellerApplicationDocuments: () =>
     authenticatedFetch<SellerApplicationDocument[]>(
       '/sellers/application/documents',
@@ -866,6 +1187,145 @@ passwordResetConfirm: (token: string, password: string) =>
     authenticatedFetch<SellerOrder[]>('/sellers/orders'),
   getSellerProducts: () =>
     authenticatedFetch<SellerProduct[]>('/sellers/products'),
+  createSellerProduct: (payload: CreateSellerProductPayload) =>
+    authenticatedFetch<SellerProduct>('/sellers/products', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getSellerProduct: (productId: string) =>
+    authenticatedFetch<SellerProduct>(
+      `/sellers/products/${encodeURIComponent(productId)}`,
+    ),
+  updateSellerProduct: (
+    productId: string,
+    payload: UpdateSellerProductPayload,
+  ) =>
+    authenticatedFetch<SellerProduct>(
+      `/sellers/products/${encodeURIComponent(productId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  submitSellerProductForReview: (productId: string) =>
+    authenticatedFetch<{ id: string; status: string; enabled: boolean }>(
+      `/sellers/products/${encodeURIComponent(productId)}/submit`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  getAdminMarketplaceProducts: (params: {
+    page: number;
+    limit: number;
+    status:
+      | 'ALL'
+      | 'PENDING'
+      | 'VERIFIED'
+      | 'REJECTED'
+      | 'DRAFT'
+      | 'SUBMITTED'
+      | 'UNDER_REVIEW'
+      | 'APPROVED'
+      | 'LIVE'
+      | 'SUSPENDED';
+    search?: string;
+    categoryId?: string;
+  }) => {
+    const query = new URLSearchParams({
+      page: String(params.page),
+      limit: String(params.limit),
+      status: params.status,
+    });
+    if (params.search) query.set('search', params.search);
+    if (params.categoryId) query.set('categoryId', params.categoryId);
+    return authenticatedFetch<AdminMarketplaceProductsPage>(
+      `/sellers/admin/products?${query.toString()}`,
+    );
+  },
+  moderateMarketplaceProduct: (
+    productId: string,
+    payload: { decision: 'APPROVE' | 'REJECT' | 'PUBLISH'; reviewNote?: string },
+  ) =>
+    authenticatedFetch<{ id: string; status: string; enabled: boolean }>(
+      `/sellers/products/${encodeURIComponent(productId)}/moderation`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  getAdminMarketplaceProductMedia: (productId: string) =>
+    authenticatedFetch<SellerProductMedia[]>(
+      `/sellers/admin/products/${encodeURIComponent(productId)}/media`,
+    ),
+  getAdminMarketplaceProductMediaBlob: (productId: string, mediaId: string) =>
+    authenticatedBlobFetch(
+      `/sellers/admin/products/${encodeURIComponent(productId)}/media/${encodeURIComponent(mediaId)}`,
+    ),
+  getSellerProductAttributes: (productId: string) =>
+    authenticatedFetch<SellerProductAttributeAssignment[]>(
+      `/sellers/products/${encodeURIComponent(productId)}/attributes`,
+    ),
+  replaceSellerProductAttributes: (
+    productId: string,
+    attributes: Array<{ attributeId: string; valueIds?: string[]; value?: string }>,
+  ) =>
+    authenticatedFetch<SellerProductAttributeAssignment[]>(
+      `/sellers/products/${encodeURIComponent(productId)}/attributes`,
+      { method: 'PUT', body: JSON.stringify({ attributes }) },
+    ),
+  getSellerProductVariants: (productId: string) =>
+    authenticatedFetch<SellerProductVariant[]>(
+      `/sellers/products/${encodeURIComponent(productId)}/variants`,
+    ),
+  createSellerProductVariant: (
+    productId: string,
+    payload: {
+      sku: string;
+      priceMinor: number;
+      currency: CurrencyCode;
+      attributeValues: Array<{ attributeId: string; valueId: string }>;
+      imageMediaId?: string | null;
+    },
+  ) =>
+    authenticatedFetch<SellerProductVariant>(
+      `/sellers/products/${encodeURIComponent(productId)}/variants`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  updateSellerProductVariant: (
+    productId: string,
+    variantId: string,
+    payload: {
+      sku?: string;
+      priceMinor?: number;
+      currency?: CurrencyCode;
+      enabled?: boolean;
+      imageMediaId?: string | null;
+      attributeValues?: Array<{ attributeId: string; valueId: string }>;
+    },
+  ) =>
+    authenticatedFetch<SellerProductVariant>(
+      `/sellers/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  deleteSellerProductVariant: (productId: string, variantId: string) =>
+    authenticatedFetch<{ deleted: boolean }>(
+      `/sellers/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`,
+      { method: 'DELETE' },
+    ),
+  getSellerProductInventory: (productId: string) =>
+    authenticatedFetch<SellerProductInventory>(
+      `/sellers/products/${encodeURIComponent(productId)}/inventory`,
+    ),
+  setSellerProductInventory: (productId: string, onHandQuantity: number) =>
+    authenticatedFetch<SellerProductInventory>(
+      `/sellers/products/${encodeURIComponent(productId)}/inventory`,
+      { method: 'PUT', body: JSON.stringify({ onHandQuantity }) },
+    ),
+  getSellerVariantInventory: (productId: string, variantId: string) =>
+    authenticatedFetch<SellerProductInventory>(
+      `/sellers/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/inventory`,
+    ),
+  setSellerVariantInventory: (
+    productId: string,
+    variantId: string,
+    onHandQuantity: number,
+  ) =>
+    authenticatedFetch<SellerProductInventory>(
+      `/sellers/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}/inventory`,
+      { method: 'PUT', body: JSON.stringify({ onHandQuantity }) },
+    ),
 
   getSellerProductMedia: (productId: string) =>
     authenticatedFetch<SellerProductMedia[]>(
@@ -935,6 +1395,106 @@ passwordResetConfirm: (token: string, password: string) =>
     ),
   marketplaceProducts: () =>
     fetchJson<MarketplaceProduct[]>('/marketplace/products'),
+  marketplaceCategories: () =>
+    fetchJson<MarketplaceProductCategory[]>('/marketplace/categories'),
+  marketplaceCategoryAttributes: (categoryId: string) =>
+    fetchJson<MarketplaceProductAttribute[]>(
+      `/marketplace/categories/${encodeURIComponent(categoryId)}/attributes`,
+    ),
+  marketplaceAttributeValues: (attributeId: string) =>
+    fetchJson<MarketplaceProductAttributeValue[]>(
+      `/marketplace/attributes/${encodeURIComponent(attributeId)}/values`,
+    ),
+  adminMarketplaceCategories: () =>
+    authenticatedFetch<MarketplaceProductCategory[]>('/admin/marketplace/categories'),
+  createMarketplaceCategory: (payload: {
+    slug: string;
+    name: string;
+    description?: string | null;
+    parentId?: string;
+    sortOrder?: number;
+  }) =>
+    authenticatedFetch<MarketplaceProductCategory>(
+      '/admin/marketplace/categories',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  updateMarketplaceCategory: (
+    categoryId: string,
+    payload: Partial<{
+      slug: string;
+      name: string;
+      description: string | null;
+      parentId: string | null;
+      sortOrder: number;
+      enabled: boolean;
+    }>,
+  ) =>
+    authenticatedFetch<MarketplaceProductCategory>(
+      `/admin/marketplace/categories/${encodeURIComponent(categoryId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  adminMarketplaceCategoryAttributes: (categoryId: string) =>
+    authenticatedFetch<MarketplaceProductAttribute[]>(
+      `/admin/marketplace/categories/${encodeURIComponent(categoryId)}/attributes`,
+    ),
+  createMarketplaceAttribute: (
+    categoryId: string,
+    payload: {
+      code: string;
+      name: string;
+      description?: string | null;
+      attributeType: MarketplaceProductAttribute['attribute_type'];
+      required?: boolean;
+      variantDefining?: boolean;
+      sortOrder?: number;
+    },
+  ) =>
+    authenticatedFetch<MarketplaceProductAttribute>(
+      `/admin/marketplace/categories/${encodeURIComponent(categoryId)}/attributes`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  updateMarketplaceAttribute: (
+    attributeId: string,
+    payload: Partial<{
+      code: string;
+      name: string;
+      description: string | null;
+      attributeType: MarketplaceProductAttribute['attribute_type'];
+      required: boolean;
+      variantDefining: boolean;
+      enabled: boolean;
+      sortOrder: number;
+    }>,
+  ) =>
+    authenticatedFetch<MarketplaceProductAttribute>(
+      `/admin/marketplace/attributes/${encodeURIComponent(attributeId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  adminMarketplaceAttributeValues: (attributeId: string) =>
+    authenticatedFetch<MarketplaceProductAttributeValue[]>(
+      `/admin/marketplace/attributes/${encodeURIComponent(attributeId)}/values`,
+    ),
+  createMarketplaceAttributeValue: (
+    attributeId: string,
+    payload: { code: string; value: string; sortOrder?: number },
+  ) =>
+    authenticatedFetch<MarketplaceProductAttributeValue>(
+      `/admin/marketplace/attributes/${encodeURIComponent(attributeId)}/values`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  updateMarketplaceAttributeValue: (
+    valueId: string,
+    payload: Partial<{
+      code: string;
+      value: string;
+      enabled: boolean;
+      sortOrder: number;
+    }>,
+  ) =>
+    authenticatedFetch<MarketplaceProductAttributeValue>(
+      `/admin/marketplace/attribute-values/${encodeURIComponent(valueId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
 
   marketplaceProduct: (productId: string) =>
     fetchJson<MarketplaceProductDetail>(

@@ -66,6 +66,7 @@ describe('MarketplaceCartService', () => {
     priceMinor: 2000,
     currency: 'USD',
     sku: 'SKU-01',
+    availableQuantity: 3,
   };
 
   beforeEach(() => {
@@ -452,6 +453,29 @@ describe('MarketplaceCartService', () => {
         valueCode: 'value-code',
       }],
     });
+  });
+
+  it('rejects adding a variant quantity beyond available stock', async () => {
+    client.query
+      .mockResolvedValueOnce({ rows: [cart] })
+      .mockResolvedValueOnce({ rows: [{ seller_id: 'seller-id' }] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    await expect(
+      service.addItem('user-id', {
+        productId: product.id,
+        variantId: 'variant-id',
+        quantity: 4,
+      }),
+    ).rejects.toThrow(
+      'Requested quantity exceeds available stock for this variant',
+    );
+    expect(client.query).toHaveBeenCalledTimes(3);
+    expect(
+      client.query.mock.calls.some(([query]) =>
+        String(query).includes('INSERT INTO marketplace_cart_items'),
+      ),
+    ).toBe(false);
   });
 
   it('rejects invalid quantities and unsafe combined quantity', async () => {

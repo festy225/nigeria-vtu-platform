@@ -36,6 +36,27 @@ const sections = [
     access: ["SUPER_ADMIN"],
   },
   {
+    title: "Product management",
+    description: "Review seller product submissions, verify compliance, and manage marketplace publication.",
+    href: "/dashboard/admin/products",
+    marker: "P",
+    access: ["SUPER_ADMIN"],
+  },
+  {
+    title: "Product attributes",
+    description: "Configure category-specific product fields, validation requirements and allowed values.",
+    href: "/dashboard/admin/product-attributes",
+    marker: "A",
+    access: ["SUPER_ADMIN"],
+  },
+  {
+    title: "Seller KYC",
+    description: "Review seller identity, address and business documents and request additional information.",
+    href: "/dashboard/admin/kyc",
+    marker: "K",
+    access: ["SUPER_ADMIN"],
+  },
+  {
     title: "Testing & Simulation",
     description: "Safely simulate seller membership payments and seller KYC outcomes in non-production environments.",
     href: "/dashboard/admin/testing",

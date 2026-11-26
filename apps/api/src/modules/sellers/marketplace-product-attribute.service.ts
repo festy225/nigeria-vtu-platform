@@ -6,7 +6,9 @@ import {
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../../infrastructure/database/database.service';
 import { AuditService } from '../audit/audit.service';
+import { ProductVerificationService } from './product-verification.service';
 import type { ReplaceProductAttributesDto } from './dto/replace-product-attributes.dto';
+import type { MarketplaceProductAttributeType } from './marketplace-attribute.types';
 
 interface OwnedProductRow {
   id: string;
@@ -18,6 +20,7 @@ interface SelectedAttributeRow {
   id: string;
   code: string;
   name: string;
+  attribute_type: MarketplaceProductAttributeType;
   enabled: boolean;
 }
 
@@ -33,6 +36,7 @@ export interface ProductAttributeAssignment {
   attributeId: string;
   code: string;
   name: string;
+  textValue?: string | null;
   values: Array<{
     id: string;
     code: string;
@@ -45,6 +49,7 @@ export class MarketplaceProductAttributeService {
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
+    private readonly verification: ProductVerificationService,
   ) {}
 
   async getAssignments(
@@ -60,6 +65,7 @@ export class MarketplaceProductAttributeService {
       attribute_id: string;
       attribute_code: string;
       attribute_name: string;
+      text_value: string | null;
       value_id: string;
       value_code: string;
       value: string;
@@ -67,16 +73,17 @@ export class MarketplaceProductAttributeService {
       `SELECT assignment.attribute_id,
               attribute.code AS attribute_code,
               attribute.name AS attribute_name,
+              assignment.text_value,
               selected_value.attribute_value_id AS value_id,
               attribute_value.code AS value_code,
               attribute_value.value
        FROM marketplace_product_attribute_assignments assignment
        JOIN marketplace_product_attributes attribute
          ON attribute.id = assignment.attribute_id
-       JOIN marketplace_product_attribute_assignment_values selected_value
+       LEFT JOIN marketplace_product_attribute_assignment_values selected_value
          ON selected_value.product_id = assignment.product_id
         AND selected_value.attribute_id = assignment.attribute_id
-       JOIN marketplace_product_attribute_values attribute_value
+       LEFT JOIN marketplace_product_attribute_values attribute_value
          ON attribute_value.id = selected_value.attribute_value_id
         AND attribute_value.attribute_id = assignment.attribute_id
        WHERE assignment.product_id = $1
@@ -94,15 +101,18 @@ export class MarketplaceProductAttributeService {
           attributeId: row.attribute_id,
           code: row.attribute_code,
           name: row.attribute_name,
+          textValue: row.text_value,
           values: [],
         };
         assignments.set(row.attribute_id, assignment);
       }
-      assignment.values.push({
-        id: row.value_id,
-        code: row.value_code,
-        value: row.value,
-      });
+      if (row.value_id) {
+        assignment.values.push({
+          id: row.value_id,
+          code: row.value_code,
+          value: row.value,
+        });
+      }
     }
     return Array.from(assignments.values());
   }
@@ -115,6 +125,9 @@ export class MarketplaceProductAttributeService {
     this.validateSelections(dto);
 
     return this.database.withTransaction(async (client) => {
+      await client.query(
+        'LOCK TABLE marketplace_product_attributes, marketplace_product_attribute_values IN SHARE MODE',
+      );
       const product = await this.requireOwnedProduct(
         (query, values) => client.query<OwnedProductRow>(query, values),
         userId,
@@ -124,7 +137,7 @@ export class MarketplaceProductAttributeService {
       await this.requireEnabledCategory(client, product.category_id);
 
       const attributeIds = dto.attributes.map((selection) => selection.attributeId);
-      const valueIds = dto.attributes.flatMap((selection) => selection.valueIds);
+      const valueIds = dto.attributes.flatMap((selection) => selection.valueIds ?? []);
       const attributes = await this.lockAndValidateAttributes(
         client,
         product.category_id,
@@ -132,37 +145,132 @@ export class MarketplaceProductAttributeService {
       );
       const values = await this.lockAndValidateValues(
         client,
-        attributes,
         dto.attributes,
         valueIds,
       );
+      this.validateAttributeSelections(attributes, dto.attributes);
       const before = await this.readAssignmentIds(client, productId);
 
-      await client.query(
-        `DELETE FROM marketplace_product_attribute_assignments
+      // Identify attributes that existing variants depend on.
+      const variantAttributeResult = await client.query<{
+        attribute_id: string;
+      }>(
+        `SELECT DISTINCT attribute_id
+         FROM marketplace_product_variant_attribute_values
          WHERE product_id = $1`,
         [productId],
       );
-      for (const attribute of attributes) {
-        await client.query(
-          `INSERT INTO marketplace_product_attribute_assignments (
-             product_id, category_id, attribute_id
-           )
-           VALUES ($1, $2, $3)`,
-          [productId, product.category_id, attribute.id],
-        );
-      }
-      for (const value of values) {
-        await client.query(
-          `INSERT INTO marketplace_product_attribute_assignment_values (
-             product_id, attribute_id, attribute_value_id
-           )
-           VALUES ($1, $2, $3)`,
-          [productId, value.attribute_id, value.id],
-        );
+
+      const variantAttributeIds = new Set(
+        variantAttributeResult.rows.map((row) => row.attribute_id),
+      );
+
+      const beforeByAttribute = new Map(
+        before.map((assignment) => [assignment.attributeId, assignment]),
+      );
+      const incomingByAttribute = new Map(
+        dto.attributes.map((selection) => [selection.attributeId, selection]),
+      );
+
+      // Reject changes to attributes used by existing variants.
+      for (const attributeId of variantAttributeIds) {
+        const existing = beforeByAttribute.get(attributeId);
+        const incoming = incomingByAttribute.get(attributeId);
+
+        const existingValueIds = [...(existing?.valueIds ?? [])].sort();
+        const incomingValueIds = [...(incoming?.valueIds ?? [])].sort();
+
+        const existingText = existing?.textValue?.trim() || null;
+        const incomingText = incoming?.value?.trim() || null;
+
+        if (
+          !existing ||
+          !incoming ||
+          JSON.stringify(existingValueIds) !== JSON.stringify(incomingValueIds) ||
+          existingText !== incomingText
+        ) {
+          throw new BadRequestException(
+            'An attribute used by existing product variants cannot be changed or removed. Remove the affected variants first.',
+          );
+        }
       }
 
-      const after = this.assignmentIds(dto);
+      // Keep variant-linked assignments and all assignments in the request.
+      const keepAttributeIds = Array.from(new Set([
+        ...variantAttributeIds,
+        ...dto.attributes.map((selection) => selection.attributeId),
+      ]));
+
+      await client.query(
+        `DELETE FROM marketplace_product_attribute_assignments
+         WHERE product_id = $1
+           AND NOT (attribute_id = ANY($2::uuid[]))`,
+        [productId, keepAttributeIds],
+      );
+
+      // Update only assignments that are not used by variants.
+      for (const attribute of attributes) {
+        if (variantAttributeIds.has(attribute.id)) {
+          continue;
+        }
+
+        const selection = incomingByAttribute.get(attribute.id);
+
+        await client.query(
+          `INSERT INTO marketplace_product_attribute_assignments (
+             product_id, category_id, attribute_id, text_value
+           )
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (product_id, attribute_id)
+           DO UPDATE SET text_value = EXCLUDED.text_value`,
+          [
+            productId,
+            product.category_id,
+            attribute.id,
+            selection?.value?.trim() || null,
+          ],
+        );
+
+        await client.query(
+          `DELETE FROM marketplace_product_attribute_assignment_values
+           WHERE product_id = $1 AND attribute_id = $2`,
+          [productId, attribute.id],
+        );
+
+        for (const value of values.filter(
+          (selectedValue) => selectedValue.attribute_id === attribute.id,
+        )) {
+          await client.query(
+            `INSERT INTO marketplace_product_attribute_assignment_values (
+               product_id, attribute_id, attribute_value_id
+             )
+             VALUES ($1, $2, $3)`,
+            [productId, attribute.id, value.id],
+          );
+        }
+      }
+
+      // Audit the actual persisted state, including preserved variant attributes.
+      const after = await this.readAssignmentIds(client, productId);
+      const sortAssignments = (
+        assignments: Array<{
+          attributeId: string;
+          valueIds: string[];
+          textValue?: string | null;
+        }>,
+      ) => assignments
+        .map((assignment) => ({
+          attributeId: assignment.attributeId,
+          valueIds: [...assignment.valueIds].sort(),
+          textValue: assignment.textValue?.trim() || null,
+        }))
+        .sort((left, right) => left.attributeId.localeCompare(right.attributeId));
+      if (
+        JSON.stringify(sortAssignments(before)) !==
+        JSON.stringify(sortAssignments(after))
+      ) {
+        await this.verification.requireReverification(client, productId);
+      }
       await this.audit.record(
         {
           actorId: userId,
@@ -205,6 +313,7 @@ export class MarketplaceProductAttributeService {
          WHERE product_id = $1 AND attribute_id = $2`,
         [productId, attributeId],
       );
+      await this.verification.requireReverification(client, productId);
       await this.audit.record(
         {
           actorId: userId,
@@ -232,7 +341,10 @@ export class MarketplaceProductAttributeService {
       `SELECT product.id, product.category_id, product.seller_id
        FROM marketplace_products product
        JOIN marketplace_sellers seller ON seller.id = product.seller_id
-       WHERE seller.user_id = $1 AND product.id = $2
+       WHERE seller.user_id = $1
+         AND product.id = $2
+         AND seller.onboarding_status = 'APPROVED'
+         AND seller.kyc_status = 'VERIFIED'
        ${lock ? 'FOR UPDATE OF product' : ''}`,
       [userId, productId],
     );
@@ -268,7 +380,8 @@ export class MarketplaceProductAttributeService {
       return [];
     }
     const result = await client.query<SelectedAttributeRow>(
-      `SELECT attribute.id, attribute.code, attribute.name, attribute.enabled
+      `SELECT attribute.id, attribute.code, attribute.name,
+              attribute.attribute_type, attribute.enabled
        FROM marketplace_product_attributes attribute
        WHERE attribute.id = ANY($1::uuid[])
          AND attribute.category_id = $2
@@ -285,9 +398,53 @@ export class MarketplaceProductAttributeService {
     return result.rows;
   }
 
+  private validateAttributeSelections(
+    attributes: SelectedAttributeRow[],
+    selections: ReplaceProductAttributesDto['attributes'],
+  ): void {
+    for (const attribute of attributes) {
+      const selection = selections.find(
+        (candidate) => candidate.attributeId === attribute.id,
+      );
+      if (!selection) continue;
+
+      const valueIds = selection.valueIds ?? [];
+      const scalarValue = selection.value?.trim() ?? '';
+      if (attribute.attribute_type === 'SELECT') {
+        if (valueIds.length !== 1 || scalarValue) {
+          throw new BadRequestException(
+            `${attribute.name} requires exactly one configured value`,
+          );
+        }
+      } else if (attribute.attribute_type === 'MULTI_SELECT') {
+        if (!valueIds.length || scalarValue) {
+          throw new BadRequestException(
+            `${attribute.name} requires one or more configured values`,
+          );
+        }
+      } else {
+        if (valueIds.length || !scalarValue) {
+          throw new BadRequestException(`${attribute.name} requires a value`);
+        }
+        if (
+          attribute.attribute_type === 'NUMBER' &&
+          !/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(scalarValue)
+        ) {
+          throw new BadRequestException(`${attribute.name} must be a valid number`);
+        }
+        if (
+          attribute.attribute_type === 'BOOLEAN' &&
+          scalarValue !== 'true' &&
+          scalarValue !== 'false'
+        ) {
+          throw new BadRequestException(`${attribute.name} must be true or false`);
+        }
+      }
+    }
+  }
+
   private async lockAndValidateValues(
     client: PoolClient,
-    attributes: SelectedAttributeRow[],
     selections: ReplaceProductAttributesDto['attributes'],
     valueIds: string[],
   ): Promise<SelectedValueRow[]> {
@@ -304,7 +461,7 @@ export class MarketplaceProductAttributeService {
     );
     const valueById = new Map(result.rows.map((value) => [value.id, value]));
     for (const selection of selections) {
-      for (const valueId of selection.valueIds) {
+      for (const valueId of selection.valueIds ?? []) {
         const value = valueById.get(valueId);
         if (!value?.enabled || value.attribute_id !== selection.attributeId) {
           throw new BadRequestException(
@@ -319,13 +476,19 @@ export class MarketplaceProductAttributeService {
   private async readAssignmentIds(
     client: PoolClient,
     productId: string,
-  ): Promise<Array<{ attributeId: string; valueIds: string[] }>> {
+  ): Promise<Array<{
+    attributeId: string;
+    valueIds: string[];
+    textValue: string | null;
+  }>> {
     const result = await client.query<{
       attribute_id: string;
       attribute_value_id: string;
+      text_value: string | null;
     }>(
       `SELECT assignment.attribute_id,
-              selected_value.attribute_value_id
+              selected_value.attribute_value_id,
+              assignment.text_value
        FROM marketplace_product_attribute_assignments assignment
        LEFT JOIN marketplace_product_attribute_assignment_values selected_value
          ON selected_value.product_id = assignment.product_id
@@ -334,17 +497,24 @@ export class MarketplaceProductAttributeService {
        ORDER BY assignment.attribute_id, selected_value.attribute_value_id`,
       [productId],
     );
-    const assignments = new Map<string, string[]>();
+    const assignments = new Map<
+      string,
+      { valueIds: string[]; textValue: string | null }
+    >();
     for (const row of result.rows) {
-      const values = assignments.get(row.attribute_id) ?? [];
+      const assignment = assignments.get(row.attribute_id) ?? {
+        valueIds: [],
+        textValue: row.text_value,
+      };
       if (row.attribute_value_id) {
-        values.push(row.attribute_value_id);
+        assignment.valueIds.push(row.attribute_value_id);
       }
-      assignments.set(row.attribute_id, values);
+      assignments.set(row.attribute_id, assignment);
     }
-    return Array.from(assignments, ([attributeId, valueIds]) => ({
+    return Array.from(assignments, ([attributeId, assignment]) => ({
       attributeId,
-      valueIds,
+      valueIds: assignment.valueIds,
+      textValue: assignment.textValue,
     }));
   }
 
@@ -356,6 +526,7 @@ export class MarketplaceProductAttributeService {
       attribute_id: string;
       attribute_code: string;
       attribute_name: string;
+      text_value: string | null;
       value_id: string;
       value_code: string;
       value: string;
@@ -363,16 +534,17 @@ export class MarketplaceProductAttributeService {
       `SELECT assignment.attribute_id,
               attribute.code AS attribute_code,
               attribute.name AS attribute_name,
+              assignment.text_value,
               selected_value.attribute_value_id AS value_id,
               attribute_value.code AS value_code,
               attribute_value.value
        FROM marketplace_product_attribute_assignments assignment
        JOIN marketplace_product_attributes attribute
          ON attribute.id = assignment.attribute_id
-       JOIN marketplace_product_attribute_assignment_values selected_value
+       LEFT JOIN marketplace_product_attribute_assignment_values selected_value
          ON selected_value.product_id = assignment.product_id
         AND selected_value.attribute_id = assignment.attribute_id
-       JOIN marketplace_product_attribute_values attribute_value
+       LEFT JOIN marketplace_product_attribute_values attribute_value
          ON attribute_value.id = selected_value.attribute_value_id
         AND attribute_value.attribute_id = assignment.attribute_id
        WHERE assignment.product_id = $1
@@ -387,13 +559,16 @@ export class MarketplaceProductAttributeService {
         attributeId: row.attribute_id,
         code: row.attribute_code,
         name: row.attribute_name,
+        textValue: row.text_value,
         values: [],
       };
-      assignment.values.push({
-        id: row.value_id,
-        code: row.value_code,
-        value: row.value,
-      });
+      if (row.value_id) {
+        assignment.values.push({
+          id: row.value_id,
+          code: row.value_code,
+          value: row.value,
+        });
+      }
       assignments.set(row.attribute_id, assignment);
     }
     return Array.from(assignments.values());
@@ -406,12 +581,10 @@ export class MarketplaceProductAttributeService {
         throw new BadRequestException('An attribute can only be selected once');
       }
       seenAttributes.add(selection.attributeId);
-      if (!selection.valueIds.length) {
-        throw new BadRequestException(
-          'Each selected attribute must have at least one selected value',
-        );
-      }
-      if (new Set(selection.valueIds).size !== selection.valueIds.length) {
+      if (
+        selection.valueIds &&
+        new Set(selection.valueIds).size !== selection.valueIds.length
+      ) {
         throw new BadRequestException(
           'An attribute value can only be selected once per attribute',
         );
@@ -422,7 +595,8 @@ export class MarketplaceProductAttributeService {
   private assignmentIds(dto: ReplaceProductAttributesDto) {
     return dto.attributes.map((selection) => ({
       attributeId: selection.attributeId,
-      valueIds: [...selection.valueIds].sort(),
+      valueIds: [...(selection.valueIds ?? [])].sort(),
+      textValue: selection.value?.trim() || null,
     }));
   }
 }

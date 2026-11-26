@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Query,
   Req,
   UploadedFile,
   UseInterceptors,
@@ -32,6 +33,7 @@ import {
   ReviewSellerApplicationDto,
 } from './seller.dtos';
 import { ReviewMarketplaceProductDto } from './dto/review-marketplace-product.dto';
+import { FindAdminProductsDto } from './dto/find-admin-products.dto';
 import { SellerService } from './seller.service';
 import { SellerApplicationDocumentService } from './seller-application-document.service';
 
@@ -131,6 +133,13 @@ export class SellerController {
   ) {
     return this.sellers.moderateProduct(productId, moderator.id, dto);
   }
+
+  @Get('admin/products')
+  @Roles('SUPER_ADMIN')
+  @RequiresFeature('MARKETPLACE_ENABLED')
+  listAdminProducts(@Query() dto: FindAdminProductsDto) {
+    return this.sellers.listAdminProducts(dto);
+  }
   @Patch('applications/:id/review')
   @Roles('SUPER_ADMIN')
   @RequiresFeature('SELLER_STORES_ENABLED')
@@ -224,6 +233,15 @@ export class SellerController {
     @Body() dto: CreateMarketplaceProductDto,
   ) {
     return this.sellers.createProduct(user.id, dto);
+  }
+
+  @Post('products/:id/submit')
+  @RequiresFeature('SELLER_STORES_ENABLED')
+  submitProductForReview(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) productId: string,
+  ) {
+    return this.sellers.submitSellerProductForReview(user.id, productId);
   }
 
   @Get('orders')

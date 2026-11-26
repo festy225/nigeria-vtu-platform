@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { Injectable, BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../../infrastructure/database/database.service';
 import { AuditService } from '../audit/audit.service';
+import { ProductVerificationService } from './product-verification.service';
 
 interface StoredMedia {
   id: string;
@@ -32,6 +33,7 @@ export class MarketplaceProductMediaService {
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly config: ConfigService,
+    private readonly verification: ProductVerificationService,
   ) {}
 
   private storageRoot(): string {
@@ -89,7 +91,10 @@ export class MarketplaceProductMediaService {
       `SELECT p.id
        FROM marketplace_products p
        INNER JOIN marketplace_sellers s ON s.id = p.seller_id
-       WHERE p.id = $1 AND s.user_id = $2
+       WHERE p.id = $1
+         AND s.user_id = $2
+         AND s.onboarding_status = 'APPROVED'
+         AND s.kyc_status = 'VERIFIED'
        LIMIT 1`,
       [productId, userId],
     );
@@ -174,6 +179,7 @@ export class MarketplaceProductMediaService {
             userAgent: requestInfo.userAgent,
           }, client);
         }
+        await this.verification.requireReverification(client, productId);
         return inserted;
       });
 
@@ -235,6 +241,7 @@ export class MarketplaceProductMediaService {
       const row = result.rows[0];
       if (!row) throw new NotFoundException('Product media not found.');
 
+      await this.verification.requireReverification(client, productId);
       await this.audit.record({
         actorId: userId,
         action: 'MARKETPLACE_PRODUCT_MEDIA_DELETED',
@@ -266,15 +273,62 @@ export class MarketplaceProductMediaService {
               m.mime_type, m.file_size, m.display_order, m.alt_text, m.created_at
        FROM marketplace_product_media m
        INNER JOIN marketplace_products p ON p.id = m.product_id
-       INNER JOIN marketplace_categories c ON c.id = p.category_id
+       INNER JOIN marketplace_product_categories c ON c.id = p.category_id
+       INNER JOIN marketplace_sellers s ON s.id = p.seller_id
        WHERE m.id = $1 AND m.product_id = $2
          AND p.status = 'LIVE' AND p.enabled = true AND c.enabled = true
+         AND s.onboarding_status = 'APPROVED'
+         AND s.kyc_status = 'VERIFIED'
+         AND s.risk_status IN ('NORMAL', 'WATCH')
        LIMIT 1`,
       [mediaId, productId],
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException('Product media not found.');
 
+    if (!/^[0-9a-f-]{36}\.(jpg|png|webp|gif|mp4|webm)$/.test(row.storage_key)) {
+      throw new NotFoundException('Product media file is unavailable.');
+    }
+    const bytes = await readFile(join(this.storageRoot(), row.storage_key)).catch(() => {
+      throw new NotFoundException('Product media file is unavailable.');
+    });
+    return { bytes, mimeType: row.mime_type, mediaType: row.media_type };
+  }
+
+  async listAdminMedia(productId: string) {
+    const result = await this.database.query<StoredMedia>(
+      `SELECT id, product_id, media_type, storage_key, mime_type, file_size,
+              display_order, alt_text, created_at
+       FROM marketplace_product_media
+       WHERE product_id = $1
+       ORDER BY display_order ASC, created_at ASC`,
+      [productId],
+    );
+
+    return result.rows.map((row) => ({
+      id: row.id,
+      productId: row.product_id,
+      mediaType: row.media_type,
+      mimeType: row.mime_type,
+      fileSize: row.file_size,
+      displayOrder: row.display_order,
+      altText: row.alt_text,
+      createdAt: row.created_at,
+      url: `/api/v1/sellers/admin/products/${productId}/media/${row.id}`,
+    }));
+  }
+
+  async getAdminMedia(productId: string, mediaId: string) {
+    const result = await this.database.query<StoredMedia>(
+      `SELECT id, product_id, media_type, storage_key, mime_type,
+              file_size, display_order, alt_text, created_at
+       FROM marketplace_product_media
+       WHERE id = $1 AND product_id = $2
+       LIMIT 1`,
+      [mediaId, productId],
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException('Product media not found.');
     if (!/^[0-9a-f-]{36}\.(jpg|png|webp|gif|mp4|webm)$/.test(row.storage_key)) {
       throw new NotFoundException('Product media file is unavailable.');
     }

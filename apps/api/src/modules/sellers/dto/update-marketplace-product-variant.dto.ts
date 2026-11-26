@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   Length,
+  IsUUID,
   Max,
   Min,
   ValidateNested,
@@ -35,6 +36,10 @@ export class UpdateMarketplaceProductVariantDto {
   @IsOptional()
   @IsBoolean()
   enabled?: boolean;
+
+  @IsOptional()
+  @IsUUID()
+  imageMediaId?: string | null;
 
   @IsOptional()
   @IsArray()

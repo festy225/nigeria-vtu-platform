@@ -1,8 +1,8 @@
-﻿"use client";
+"use client";
 
 import { useCallback, useEffect, useState } from "react";
 import { ProtectedRoute } from "@/components/protected-route";
-import { fetchJson } from "@/lib/api";
+import { authenticatedFetch } from "@/lib/api";
 
 type Program = {
   id: string; programCode: string; displayName: string; description: string | null;
@@ -69,7 +69,7 @@ function FeesWorkspace() {
     const query = params.toString();
     const suffix = query ? `?${query}` : "";
     try {
-      const page = await fetchJson<MembershipPaymentPage>(
+      const page = await authenticatedFetch<MembershipPaymentPage>(
         `/admin/fees/membership-payments${suffix}`,
       );
       setMembershipPayments(page.items);
@@ -83,8 +83,8 @@ function FeesWorkspace() {
     setLoading(true);
     try {
       const [p, r] = await Promise.all([
-        fetchJson<Program[]>("/admin/fees/membership-programs"),
-        fetchJson<Rule[]>("/admin/fees/rules"),
+        authenticatedFetch<Program[]>("/admin/fees/membership-programs"),
+        authenticatedFetch<Rule[]>("/admin/fees/rules"),
       ]);
       setPrograms(p);
       setRules(r);
@@ -114,7 +114,7 @@ function FeesWorkspace() {
     if (!form) return;
     setSaving(true); setMessage("");
     try {
-      await fetchJson<Program>("/admin/fees/membership-programs/" + code, {
+      await authenticatedFetch<Program>("/admin/fees/membership-programs/" + code, {
         method: "PATCH", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
@@ -156,7 +156,7 @@ function FeesWorkspace() {
       effectiveUntil: ruleForm.effectiveUntil || null,
     };
     try {
-      await fetchJson<Rule>(
+      await authenticatedFetch<Rule>(
         editingRule ? "/admin/fees/rules/" + editingRule : "/admin/fees/rules",
         { method: editingRule ? "PATCH" : "POST",
           headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) },
@@ -224,7 +224,7 @@ function FeesWorkspace() {
                         : "An existing approved Wholesaler account must have verified KYC and active Seller and Wholesaler memberships with current terms accepted. Distributor terms and a verified successful Distributor payment are also required."}
                   </p>
                   <p className="mt-1 text-xs">
-                    The CUSTOMER → SELLER → WHOLESALER → DISTRIBUTOR sequence is mandatory and cannot be bypassed by changing program prices or terms.
+                    The CUSTOMER ? SELLER ? WHOLESALER ? DISTRIBUTOR sequence is mandatory and cannot be bypassed by changing program prices or terms.
                   </p>
                 </aside>
                 <label className="block text-sm">Display name

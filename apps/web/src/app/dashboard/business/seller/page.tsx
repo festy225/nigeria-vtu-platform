@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { FormEvent, useEffect, useState } from 'react';
 import SellerMembershipGate from '../SellerMembershipGate';
 import {
@@ -8,6 +9,7 @@ import {
   ApiError,
   type SellerApplication,
   type SellerApplicationType,
+  type SellerApplicationDocumentType,
   type SellerType,
 } from '@/lib/api';
 import { Badge, Button, Card } from '@/components/ui/primitives';
@@ -119,6 +121,7 @@ function isDuplicateStoreSlugError(error: ApiError) {
 }
 
 export default function SellerApplicationPage() {
+  const router = useRouter();
   const { refreshUser } = useAuth();
   const [application, setApplication] = useState<SellerApplication | null>(null);
   const [loading, setLoading] = useState(true);
@@ -126,6 +129,7 @@ export default function SellerApplicationPage() {
   const [formError, setFormError] = useState('');
   const [submittedSuccessfully, setSubmittedSuccessfully] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [openingDashboard, setOpeningDashboard] = useState(false);
   const [sellerType, setSellerType] = useState<SellerApplicationType | ''>('');
   const [businessName, setBusinessName] = useState('');
   const [storeName, setStoreName] = useState('');
@@ -143,6 +147,31 @@ export default function SellerApplicationPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [sellerMembershipVerified, setSellerMembershipVerified] = useState(false);
 
+  const [step, setStep] = useState<'profile' | 'documents'>('profile');
+  const [documents, setDocuments] = useState<
+    Awaited<ReturnType<typeof api.getSellerApplicationDocuments>>
+  >([]);
+  const [documentType, setDocumentType] =
+    useState<SellerApplicationDocumentType>('IDENTITY_DOCUMENT');
+  const [uploadingDocument, setUploadingDocument] = useState(false);
+
+  async function openSellerDashboard() {
+    setOpeningDashboard(true);
+    setPageError('');
+    try {
+      await refreshUser();
+      router.push('/dashboard/business/seller/dashboard');
+    } catch (error) {
+      setPageError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to refresh seller access.',
+      );
+    } finally {
+      setOpeningDashboard(false);
+    }
+  }
+
   useEffect(() => {
     let active = true;
 
@@ -154,6 +183,15 @@ export default function SellerApplicationPage() {
         const result = await api.getSellerApplication();
         if (active) {
           setApplication(result);
+          if (
+            ['DRAFT', 'MORE_INFORMATION_REQUIRED'].includes(result.onboarding_status) &&
+            result.business_name
+          ) {
+            setStep('documents');
+            void api.getSellerApplicationDocuments()
+              .then((items) => { if (active) setDocuments(items); })
+              .catch(() => { if (active) setFormError('Unable to load previously uploaded documents.'); });
+          }
           setSellerType(result.seller_type === 'RETAILER' ? 'RETAILER' : '');
           setBusinessName(result.business_name ?? '');
           setStoreName(result.store_name ?? '');
@@ -285,6 +323,15 @@ export default function SellerApplicationPage() {
 
       setApplication(result);
       setSubmittedSuccessfully(false);
+      setFormError('');
+      try {
+        const uploadedDocuments = await api.getSellerApplicationDocuments();
+        setDocuments(uploadedDocuments);
+      } catch {
+        setDocuments([]);
+        setFormError('Your business information was saved, but existing documents could not be loaded. You can still upload documents.');
+      }
+      setStep('documents');
 
       // Application creation has succeeded. A session refresh failure
       // must not make the user believe that submission failed.
@@ -326,6 +373,48 @@ export default function SellerApplicationPage() {
             : 'Unable to submit your application. Please try again.',
         );
       }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function uploadDocument(event: React.ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    setFormError('');
+    setUploadingDocument(true);
+    try {
+      await api.uploadSellerApplicationDocument(documentType, file);
+      const latestDocuments = await api.getSellerApplicationDocuments();
+      setDocuments(latestDocuments);
+    } catch (caught) {
+      setFormError(
+        caught instanceof ApiError
+          ? getApiMessage(caught)
+          : 'Unable to upload this document. Please try again.',
+      );
+    } finally {
+      setUploadingDocument(false);
+      input.value = '';
+    }
+  }
+
+  async function submitFinalApplication() {
+    setFormError('');
+    setSubmitting(true);
+    try {
+      const result = await api.submitSellerApplication();
+      setApplication(result);
+      setSubmittedSuccessfully(true);
+      await refreshUser().catch(() => undefined);
+    } catch (caught) {
+      setFormError(
+        caught instanceof ApiError
+          ? getApiMessage(caught)
+          : 'Unable to submit your application. Please try again.',
+      );
     } finally {
       setSubmitting(false);
     }
@@ -442,11 +531,27 @@ export default function SellerApplicationPage() {
           {application.onboarding_status === 'APPROVED' &&
             application.kyc_status === 'VERIFIED' && (
               <div className="mt-6 border-t border-slate-100 pt-5">
-                <Link
-                  href="/dashboard/business/seller/dashboard"
+                <button
+                  type="button"
+                  onClick={() => void openSellerDashboard()}
+                  disabled={openingDashboard}
                   className="inline-flex items-center justify-center rounded-lg bg-[#08205B] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#123477]"
                 >
-                  Open Seller Dashboard
+                  {openingDashboard ? 'Opening Seller Dashboard...' : 'Open Seller Dashboard'}
+                </button>
+              </div>
+            )}
+          {application.onboarding_status === 'APPROVED' &&
+            application.kyc_status !== 'VERIFIED' && (
+              <div className="mt-6 border-t border-slate-100 pt-5">
+                <p className="mb-3 text-sm text-slate-600">
+                  Your seller application is approved. Complete basic identity and address verification to unlock the seller dashboard.
+                </p>
+                <Link
+                  href="/dashboard/business/seller/kyc"
+                  className="inline-flex items-center justify-center rounded-lg bg-[#08205B] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#123477]"
+                >
+                  Continue seller KYC
                 </Link>
               </div>
             )}
@@ -480,6 +585,90 @@ export default function SellerApplicationPage() {
         </p>
       </header>
 
+      {step === 'documents' ? (
+        <section className="space-y-6">
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-sm">
+            <p className="text-xs font-semibold uppercase tracking-wide text-[#155EEF]">
+              Step 3
+            </p>
+            <h2 className="mt-1 text-lg font-bold text-slate-900">
+              Verification documents
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              Your business information has been saved as a draft. Upload the
+              documents requested for your retailer application. You can return
+              to your business information before submitting.
+            </p>
+            <p className="mt-3 text-sm font-medium text-slate-700">
+              Documents uploaded: {documents.length}
+            </p>
+
+            <div className="mt-5 grid gap-4">
+              <div>
+                <label htmlFor="sellerDocumentType" className="mb-2 block text-sm font-medium text-slate-700">
+                  Document type
+                </label>
+                <select
+                  id="sellerDocumentType"
+                  value={documentType}
+                  onChange={(event) => setDocumentType(event.target.value as SellerApplicationDocumentType)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900"
+                >
+                  <option value="IDENTITY_DOCUMENT">Identity document</option>
+                  <option value="BUSINESS_PROOF">Business proof</option>
+                  <option value="ADDRESS_PROOF">Address proof</option>
+                  {businessRegistrationStatus === 'REGISTERED' && (
+                    <option value="CAC_CERTIFICATE">CAC certificate</option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="sellerDocumentFile" className="mb-2 block text-sm font-medium text-slate-700">
+                  Choose document
+                </label>
+                <input
+                  id="sellerDocumentFile"
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                  onChange={uploadDocument}
+                  disabled={uploadingDocument}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-700"
+                />
+                <p className="mt-2 text-xs text-slate-500">
+                  PDF, JPG or PNG. Maximum file size: 10 MB.
+                </p>
+              </div>
+              {uploadingDocument && (
+                <p className="text-sm text-[#155EEF]" role="status">Uploading document...</p>
+              )}
+            </div>
+          </Card>
+
+          {formError && (
+            <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+              {formError}
+            </div>
+          )}
+
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setStep('profile')}
+              disabled={uploadingDocument || submitting}
+            >
+              Back to business information
+            </Button>
+            <Button
+              type="button"
+              onClick={submitFinalApplication}
+              disabled={uploadingDocument || submitting}
+            >
+              {submitting ? 'Submitting application...' : 'Submit Application'}
+            </Button>
+          </div>
+        </section>
+      ) : (
       <form onSubmit={submit} noValidate className="space-y-6">
         <fieldset disabled={submitting} className="space-y-6">
           <Card className="border-slate-200 bg-white text-slate-900 shadow-sm">
@@ -801,6 +990,7 @@ export default function SellerApplicationPage() {
           {submitting ? 'Saving draft...' : 'Save Draft'}
         </Button>
       </form>
+      )}
     </div>
   );
 }

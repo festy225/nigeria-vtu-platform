@@ -17,6 +17,8 @@ import type { CreateMarketplaceProductDto } from './dto/create-marketplace-produ
 import type { UpdateMarketplaceProductDto } from './dto/update-marketplace-product.dto';
 import type { CreateSellerLocationDto } from './dto/create-seller-location.dto';
 import type { ReviewMarketplaceProductDto } from './dto/review-marketplace-product.dto';
+import type { FindAdminProductsDto } from './dto/find-admin-products.dto';
+import { ProductVerificationService } from './product-verification.service';
 
 interface SellerReviewRow {
   id: string;
@@ -55,6 +57,21 @@ export interface MarketplaceProductRow {
   enabled: boolean;
   created_at: Date;
   updated_at: Date;
+  review_note?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: Date | null;
+}
+
+export interface SellerProductListingRow extends MarketplaceProductRow {
+  category_name: string;
+  on_hand_quantity: string | number | null;
+  reserved_quantity: string | number | null;
+  variant_count: number;
+  variant_price_ranges: Array<{
+    currency: CurrencyCode;
+    minPriceMinor: string;
+    maxPriceMinor: string;
+  }> | null;
 }
 
 @Injectable()
@@ -62,6 +79,7 @@ export class SellerService {
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
+    private readonly verification: ProductVerificationService,
   ) {}
 
   async isSellerApplicationEligible(userId: string): Promise<boolean> {
@@ -461,14 +479,52 @@ export class SellerService {
     });
   }
 
-  async listSellerProducts(userId: string) {
-    const result = await this.database.query<MarketplaceProductRow>(
+  async listSellerProducts(userId: string): Promise<SellerProductListingRow[]> {
+    const result = await this.database.query<SellerProductListingRow>(
       `SELECT product.id, product.seller_id, product.category_id,
               product.name, product.description,
               product.image_url, product.price_minor, product.currency, product.status,
-              product.enabled, product.created_at, product.updated_at
+              product.review_note, product.reviewed_by, product.reviewed_at,
+              product.enabled, product.created_at, product.updated_at,
+              category.name AS category_name,
+              inventory.on_hand_quantity,
+              inventory.reserved_quantity,
+              COALESCE(variants.variant_count, 0)::int AS variant_count,
+              variant_prices.price_ranges AS variant_price_ranges
        FROM marketplace_products product
        JOIN marketplace_sellers seller ON seller.id = product.seller_id
+       JOIN marketplace_product_categories category
+         ON category.id = product.category_id
+       LEFT JOIN LATERAL (
+         SELECT SUM(on_hand_quantity) AS on_hand_quantity,
+                SUM(reserved_quantity) AS reserved_quantity
+         FROM marketplace_product_inventory
+         WHERE product_id = product.id
+       ) inventory ON true
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) AS variant_count
+         FROM marketplace_product_variants
+         WHERE product_id = product.id
+       ) variants ON true
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(
+                  jsonb_build_object(
+                    'currency', price_range.currency,
+                    'minPriceMinor', price_range.min_price_minor,
+                    'maxPriceMinor', price_range.max_price_minor
+                  )
+                  ORDER BY price_range.currency
+                ) AS price_ranges
+         FROM (
+           SELECT currency,
+                  MIN(price_minor)::text AS min_price_minor,
+                  MAX(price_minor)::text AS max_price_minor
+           FROM marketplace_product_variants
+           WHERE product_id = product.id
+             AND enabled = true
+           GROUP BY currency
+         ) price_range
+       ) variant_prices ON true
        WHERE seller.user_id = $1
          AND seller.onboarding_status = 'APPROVED'
          AND seller.kyc_status = 'VERIFIED'
@@ -483,6 +539,7 @@ export class SellerService {
       `SELECT product.id, product.seller_id, product.category_id,
               product.name, product.description,
               product.image_url, product.price_minor, product.currency, product.status,
+              product.review_note, product.reviewed_by, product.reviewed_at,
               product.enabled, product.created_at, product.updated_at
        FROM marketplace_products product
        JOIN marketplace_sellers seller ON seller.id = product.seller_id
@@ -592,6 +649,19 @@ export class SellerService {
         }
       }
 
+      const name = dto.name?.trim() ?? current.name;
+      const description = dto.description?.trim() ?? current.description;
+      const imageUrl = dto.imageUrl === undefined ? current.image_url : dto.imageUrl;
+      const materialChanged =
+        categoryId !== current.category_id ||
+        name !== current.name ||
+        description !== current.description ||
+        imageUrl !== current.image_url ||
+        priceMinor !== (current.price_minor === null
+          ? null
+          : this.toSafeMinor(current.price_minor)) ||
+        currency !== current.currency;
+
       const result = await client.query<MarketplaceProductRow>(
         `UPDATE marketplace_products
          SET category_id = $1,
@@ -607,16 +677,25 @@ export class SellerService {
                    created_at, updated_at`,
         [
           categoryId,
-          dto.name?.trim() ?? current.name,
-          dto.description?.trim() ?? current.description,
-          dto.imageUrl === undefined ? current.image_url : dto.imageUrl,
+          name,
+          description,
+          imageUrl,
           priceMinor,
           currency,
           productId,
           current.seller_id,
         ],
       );
-      const product = result.rows[0];
+      let product = result.rows[0];
+
+      if (materialChanged && ['APPROVED', 'LIVE'].includes(current.status)) {
+        await this.verification.requireReverification(client, productId);
+        product = {
+          ...product,
+          status: 'SUBMITTED',
+          enabled: false,
+        };
+      }
 
       await this.audit.record(
         {
@@ -646,14 +725,151 @@ export class SellerService {
     });
   }
 
-  async moderateProduct(
+  async listAdminProducts(dto: FindAdminProductsDto) {
+    const page = dto.page ?? 1;
+    const limit = dto.limit ?? 25;
+    const status = dto.status && dto.status !== 'ALL' ? dto.status : null;
+    const search = dto.search?.trim() ? `%${dto.search.trim()}%` : null;
+    const filters = [status, search, dto.categoryId ?? null];
+    const where = `($1::text IS NULL
+          OR ($1 = 'PENDING' AND product.status IN ('SUBMITTED', 'UNDER_REVIEW'))
+          OR ($1 = 'VERIFIED' AND product.status IN ('APPROVED', 'LIVE'))
+          OR ($1 = 'REJECTED' AND product.status = 'REJECTED')
+          OR ($1 = 'DRAFT' AND product.status = 'DRAFT')
+          OR ($1 = 'SUBMITTED' AND product.status = 'SUBMITTED')
+          OR ($1 = 'UNDER_REVIEW' AND product.status = 'UNDER_REVIEW')
+          OR ($1 = 'APPROVED' AND product.status = 'APPROVED')
+          OR ($1 = 'LIVE' AND product.status = 'LIVE')
+          OR ($1 = 'SUSPENDED' AND product.status = 'SUSPENDED'))
+        AND ($2::text IS NULL OR product.name ILIKE $2 OR seller.store_name ILIKE $2
+             OR seller.business_name ILIKE $2)
+        AND ($3::uuid IS NULL OR product.category_id = $3)`;
+
+    const countResult = await this.database.query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total
+       FROM marketplace_products product
+       JOIN marketplace_sellers seller ON seller.id = product.seller_id
+       WHERE ${where}`,
+      filters,
+    );
+    const result = await this.database.query(
+      `SELECT product.id, product.seller_id, product.category_id,
+              product.name, product.description, product.image_url,
+              product.price_minor::text AS price_minor, product.currency,
+              product.status, product.enabled, product.created_at,
+              product.updated_at, submission.submitted_at,
+              product.review_note, product.reviewed_by,
+              product.reviewed_at,
+              category.name AS category_name,
+              parent_category.name AS parent_category_name,
+              seller.business_name AS seller_business_name,
+              seller.store_name AS seller_store_name,
+              seller.store_slug AS seller_store_slug,
+              seller.onboarding_status AS seller_onboarding_status,
+              seller.kyc_status AS seller_kyc_status,
+              seller.risk_status AS seller_risk_status,
+              inventory.on_hand_quantity,
+              inventory.reserved_quantity,
+              COALESCE(variants.items, '[]'::jsonb) AS variants,
+              COALESCE(attributes.items, '[]'::jsonb) AS attributes
+       FROM marketplace_products product
+       JOIN marketplace_sellers seller ON seller.id = product.seller_id
+       JOIN marketplace_product_categories category
+         ON category.id = product.category_id
+       LEFT JOIN marketplace_product_categories parent_category
+         ON parent_category.id = category.parent_id
+       LEFT JOIN LATERAL (
+         SELECT log.created_at AS submitted_at
+         FROM audit_logs log
+         WHERE log.resource_type = 'MARKETPLACE_PRODUCT'
+           AND log.resource_id = product.id
+           AND log.action = 'MARKETPLACE_PRODUCT_SUBMITTED'
+         ORDER BY log.created_at DESC
+         LIMIT 1
+       ) submission ON true
+       LEFT JOIN LATERAL (
+         SELECT SUM(on_hand_quantity)::text AS on_hand_quantity,
+                SUM(reserved_quantity)::text AS reserved_quantity
+         FROM marketplace_product_inventory
+         WHERE product_id = product.id
+       ) inventory ON true
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(jsonb_build_object(
+                  'sku', variant.sku,
+                  'priceMinor', variant.price_minor::text,
+                  'currency', variant.currency,
+                  'enabled', variant.enabled,
+                  'onHandQuantity', COALESCE((
+                    SELECT inventory.on_hand_quantity
+                    FROM marketplace_product_inventory inventory
+                    WHERE inventory.product_id = variant.product_id
+                      AND inventory.variant_id = variant.id
+                  ), 0),
+                  'attributeValues', COALESCE((
+                    SELECT jsonb_agg(jsonb_build_object(
+                             'attributeName', attribute.name,
+                             'value', attribute_value.value
+                           ) ORDER BY attribute.sort_order, attribute.name)
+                    FROM marketplace_product_variant_attribute_values selected
+                    JOIN marketplace_product_attributes attribute
+                      ON attribute.id = selected.attribute_id
+                    JOIN marketplace_product_attribute_values attribute_value
+                      ON attribute_value.id = selected.attribute_value_id
+                     AND attribute_value.attribute_id = selected.attribute_id
+                    WHERE selected.product_id = variant.product_id
+                      AND selected.variant_id = variant.id
+                  ), '[]'::jsonb)
+                ) ORDER BY variant.created_at, variant.id) AS items
+         FROM marketplace_product_variants variant
+         WHERE variant.product_id = product.id
+       ) variants ON true
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(jsonb_build_object(
+                  'name', attribute.name,
+                  'values', COALESCE(
+                    attribute_values.items,
+                    CASE
+                      WHEN assignment.text_value IS NOT NULL
+                        THEN jsonb_build_array(assignment.text_value)
+                      ELSE '[]'::jsonb
+                    END
+                  )
+                ) ORDER BY attribute.sort_order, attribute.name) AS items
+         FROM marketplace_product_attribute_assignments assignment
+         JOIN marketplace_product_attributes attribute
+           ON attribute.id = assignment.attribute_id
+         LEFT JOIN LATERAL (
+           SELECT jsonb_agg(attribute_value.value ORDER BY attribute_value.sort_order)
+             AS items
+           FROM marketplace_product_attribute_assignment_values selected
+           JOIN marketplace_product_attribute_values attribute_value
+             ON attribute_value.id = selected.attribute_value_id
+           WHERE selected.product_id = assignment.product_id
+             AND selected.attribute_id = assignment.attribute_id
+         ) attribute_values ON true
+         WHERE assignment.product_id = product.id
+       ) attributes ON true
+       WHERE ${where}
+       ORDER BY product.created_at DESC, product.id DESC
+       LIMIT $4 OFFSET $5`,
+      [...filters, limit, (page - 1) * limit],
+    );
+    return {
+      items: result.rows,
+      total: Number(countResult.rows[0]?.total ?? 0),
+      page,
+      limit,
+    };
+  }
+
+  async submitSellerProductForReview(
+    userId: string,
     productId: string,
-    moderatorId: string,
-    dto: ReviewMarketplaceProductDto,
   ): Promise<{ id: string; status: string; enabled: boolean }> {
     return this.database.withTransaction(async (client) => {
-      const result = await client.query<{
+      const currentResult = await client.query<{
         id: string;
+        category_id: string;
         status: string;
         enabled: boolean;
         onboarding_status: string;
@@ -662,10 +878,263 @@ export class SellerService {
         category_enabled: boolean;
         has_base_price: boolean;
         has_valid_variant_price: boolean;
+        has_variants: boolean;
+      }>(
+        `SELECT product.id, product.category_id, product.status, product.enabled,
+                seller.onboarding_status, seller.kyc_status,
+                seller.risk_status, category.enabled AS category_enabled,
+                (product.price_minor IS NOT NULL AND product.currency IS NOT NULL)
+                  AS has_base_price,
+                EXISTS (
+                  SELECT 1
+                  FROM marketplace_product_variants variant
+                  WHERE variant.product_id = product.id
+                    AND variant.enabled = true
+                    AND variant.price_minor IS NOT NULL
+                    AND variant.currency IS NOT NULL
+                ) AS has_valid_variant_price,
+                EXISTS (
+                  SELECT 1
+                  FROM marketplace_product_variants variant
+                  WHERE variant.product_id = product.id
+                ) AS has_variants
+         FROM marketplace_products product
+         JOIN marketplace_sellers seller ON seller.id = product.seller_id
+         JOIN marketplace_product_categories category
+           ON category.id = product.category_id
+         WHERE seller.user_id = $1 AND product.id = $2
+         FOR UPDATE OF product, seller`,
+        [userId, productId],
+      );
+      const product = currentResult.rows[0];
+      if (!product) {
+        throw new NotFoundException('Marketplace product not found');
+      }
+      if (
+        product.onboarding_status !== 'APPROVED' ||
+        product.kyc_status !== 'VERIFIED'
+      ) {
+        throw new ForbiddenException(
+          'Product submission requires an approved seller application and verified KYC',
+        );
+      }
+      if (!['NORMAL', 'WATCH'].includes(product.risk_status)) {
+        throw new ForbiddenException(
+          'Product submission is unavailable while seller risk is restricted',
+        );
+      }
+      if (!['DRAFT', 'REJECTED'].includes(product.status)) {
+        throw new ConflictException(
+          `Cannot submit a product with status ${product.status}`,
+        );
+      }
+      if (
+        !product.category_enabled ||
+        (!product.has_base_price && !product.has_valid_variant_price)
+      ) {
+        throw new ConflictException(
+          'Product submission requires an enabled category and valid product or variant pricing',
+        );
+      }
+      await this.assertProductAttributesValid(
+        client,
+        product.id,
+        product.category_id,
+      );
+      if (product.has_variants) {
+        await this.assertProductVariantsValid(client, product.id);
+      }
+
+      const updatedResult = await client.query<{
+        id: string;
+        status: string;
+        enabled: boolean;
+        review_note: string | null;
+        reviewed_by: string | null;
+      }>(
+        `UPDATE marketplace_products
+         SET status = 'SUBMITTED',
+             enabled = false,
+             review_note = NULL,
+             reviewed_by = NULL,
+             reviewed_at = NULL,
+             updated_at = now()
+         WHERE id = $1 AND seller_id = (
+           SELECT id FROM marketplace_sellers WHERE user_id = $2
+         ) AND status = $3
+         RETURNING id, status, enabled`,
+        [productId, userId, product.status],
+      );
+      const submitted = updatedResult.rows[0];
+      if (!submitted) {
+        throw new ConflictException('Product status changed; reload and retry');
+      }
+
+      await this.audit.record(
+        {
+          actorId: userId,
+          action: 'MARKETPLACE_PRODUCT_SUBMITTED',
+          resourceType: 'MARKETPLACE_PRODUCT',
+          resourceId: submitted.id,
+          beforeData: { status: product.status, enabled: product.enabled },
+          afterData: { status: submitted.status, enabled: submitted.enabled },
+        },
+        client,
+      );
+      return submitted;
+    });
+  }
+
+  private async assertProductAttributesValid(
+    client: PoolClient,
+    productId: string,
+    categoryId: string,
+  ): Promise<void> {
+    const result = await client.query<{ name: string }>(
+      `SELECT attribute.name
+       FROM marketplace_product_attributes attribute
+       LEFT JOIN marketplace_product_attribute_assignments assignment
+         ON assignment.product_id = $1
+        AND assignment.attribute_id = attribute.id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) AS total_count,
+                COUNT(*) FILTER (WHERE attribute_value.enabled) AS enabled_count
+         FROM marketplace_product_attribute_assignment_values selected
+         JOIN marketplace_product_attribute_values attribute_value
+           ON attribute_value.id = selected.attribute_value_id
+          AND attribute_value.attribute_id = selected.attribute_id
+         WHERE selected.product_id = assignment.product_id
+           AND selected.attribute_id = assignment.attribute_id
+       ) assigned_values ON true
+       WHERE attribute.category_id = $2
+         AND attribute.enabled = true
+         AND (
+           (attribute.required AND assignment.product_id IS NULL)
+           OR (
+             assignment.product_id IS NOT NULL
+             AND CASE attribute.attribute_type
+               WHEN 'SELECT' THEN
+                 assigned_values.total_count <> 1
+                 OR assigned_values.enabled_count <> assigned_values.total_count
+                 OR assignment.text_value IS NOT NULL
+               WHEN 'MULTI_SELECT' THEN
+                 assigned_values.total_count < 1
+                 OR assigned_values.enabled_count <> assigned_values.total_count
+                 OR assignment.text_value IS NOT NULL
+               WHEN 'TEXT' THEN
+                 NULLIF(btrim(assignment.text_value), '') IS NULL
+               WHEN 'NUMBER' THEN
+                 NULLIF(btrim(assignment.text_value), '') IS NULL
+                 OR assignment.text_value !~ '^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$'
+                 OR assigned_values.total_count <> 0
+               WHEN 'BOOLEAN' THEN
+                 NULLIF(btrim(assignment.text_value), '') IS NULL
+                 OR assignment.text_value NOT IN ('true', 'false')
+                 OR assigned_values.total_count <> 0
+               ELSE true
+             END
+           )
+         )
+       ORDER BY attribute.sort_order, attribute.name`,
+      [productId, categoryId],
+    );
+    if (result.rows.length) {
+      throw new ConflictException(
+        `Complete or correct these product attributes before review: ${result.rows
+          .map((attribute) => attribute.name)
+          .join(', ')}`,
+      );
+    }
+  }
+
+  private async assertProductVariantsValid(
+    client: PoolClient,
+    productId: string,
+  ): Promise<void> {
+    const result = await client.query<{ sku: string }>(
+      `SELECT variant.sku
+       FROM marketplace_product_variants variant
+       WHERE variant.product_id = $1
+         AND variant.enabled = true
+         AND (
+           NOT EXISTS (
+             SELECT 1
+             FROM marketplace_product_attribute_assignments assignment
+             JOIN marketplace_product_attributes attribute
+               ON attribute.id = assignment.attribute_id
+             WHERE assignment.product_id = variant.product_id
+               AND attribute.variant_defining = true
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM marketplace_product_attribute_assignments assignment
+             JOIN marketplace_product_attributes attribute
+               ON attribute.id = assignment.attribute_id
+             WHERE assignment.product_id = variant.product_id
+               AND attribute.variant_defining = true
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM marketplace_product_variant_attribute_values selected
+                 JOIN marketplace_product_attribute_assignment_values assigned
+                   ON assigned.product_id = selected.product_id
+                  AND assigned.attribute_id = selected.attribute_id
+                  AND assigned.attribute_value_id = selected.attribute_value_id
+                 WHERE selected.product_id = variant.product_id
+                   AND selected.variant_id = variant.id
+                   AND selected.attribute_id = attribute.id
+               )
+           )
+           OR NOT EXISTS (
+             SELECT 1
+             FROM marketplace_product_inventory inventory
+             WHERE inventory.product_id = variant.product_id
+               AND inventory.variant_id = variant.id
+           )
+         )
+       ORDER BY variant.sku`,
+      [productId],
+    );
+    if (result.rows.length) {
+      throw new ConflictException(
+        `Complete variant attributes and configure inventory for each enabled variant before review: ${result.rows
+          .map((variant) => variant.sku)
+          .join(', ')}`,
+      );
+    }
+  }
+
+  async moderateProduct(
+    productId: string,
+    moderatorId: string,
+    dto: ReviewMarketplaceProductDto,
+  ): Promise<{ id: string; status: string; enabled: boolean }> {
+    if (
+      dto.decision === 'REJECT' &&
+      (!dto.reviewNote || !dto.reviewNote.trim())
+    ) {
+      throw new ConflictException('A rejection reason is required');
+    }
+
+    return this.database.withTransaction(async (client) => {
+      const result = await client.query<{
+        id: string;
+        category_id: string;
+        status: string;
+        enabled: boolean;
+        reviewed_by: string | null;
+        onboarding_status: string;
+        kyc_status: string;
+        risk_status: string;
+        category_enabled: boolean;
+        has_base_price: boolean;
+        has_valid_variant_price: boolean;
+        has_variants: boolean;
       }>(
         `SELECT product.id,
+                product.category_id,
                 product.status,
                 product.enabled,
+                product.reviewed_by,
                 seller.onboarding_status,
                 seller.kyc_status,
                 seller.risk_status,
@@ -679,7 +1148,12 @@ export class SellerService {
                     AND variant.enabled = true
                     AND variant.price_minor IS NOT NULL
                     AND variant.currency IS NOT NULL
-                ) AS has_valid_variant_price
+                ) AS has_valid_variant_price,
+                EXISTS (
+                  SELECT 1
+                  FROM marketplace_product_variants variant
+                  WHERE variant.product_id = product.id
+                ) AS has_variants
          FROM marketplace_products product
          JOIN marketplace_sellers seller ON seller.id = product.seller_id
          JOIN marketplace_product_categories category ON category.id = product.category_id
@@ -710,6 +1184,7 @@ export class SellerService {
       if (
         dto.decision === 'PUBLISH' &&
         (
+          !product.reviewed_by ||
           product.onboarding_status !== 'APPROVED' ||
           product.kyc_status !== 'VERIFIED' ||
           !['NORMAL', 'WATCH'].includes(product.risk_status) ||
@@ -720,6 +1195,17 @@ export class SellerService {
         throw new ConflictException(
           'Product cannot be published until seller approval, KYC, category, risk, and pricing requirements are satisfied',
         );
+      }
+
+      if (dto.decision === 'APPROVE' || dto.decision === 'PUBLISH') {
+        await this.assertProductAttributesValid(
+          client,
+          product.id,
+          product.category_id,
+        );
+        if (product.has_variants) {
+          await this.assertProductVariantsValid(client, product.id);
+        }
       }
 
       const statusByDecision: Record<string, string> = {
@@ -740,15 +1226,54 @@ export class SellerService {
         `UPDATE marketplace_products
          SET status = $1::marketplace_product_status,
              enabled = $2,
+             review_note = CASE WHEN $5 = 'REJECT' THEN $6 ELSE NULL END,
+             reviewed_by = CASE WHEN $5 IN ('APPROVE', 'REJECT') THEN $7::uuid ELSE reviewed_by END,
+             reviewed_at = CASE WHEN $5 IN ('APPROVE', 'REJECT') THEN now() ELSE reviewed_at END,
              updated_at = now()
          WHERE id = $3 AND status = $4
          RETURNING id, status, enabled`,
-        [nextStatus, enabled, productId, product.status],
+        [
+          nextStatus,
+          enabled,
+          productId,
+          product.status,
+          dto.decision,
+          dto.reviewNote?.trim() || null,
+          moderatorId,
+        ],
       );
 
       const updated = updatedResult.rows[0];
       if (!updated) {
         throw new ConflictException('Product status changed; reload and retry');
+      }
+
+      if (dto.decision === 'APPROVE' || dto.decision === 'REJECT') {
+        const sellerResult = await client.query<{ user_id: string }>(
+          `SELECT user_id FROM marketplace_sellers
+           WHERE id = (SELECT seller_id FROM marketplace_products WHERE id = $1)`,
+          [productId],
+        );
+        const seller = sellerResult.rows[0];
+        if (seller) {
+          const approved = dto.decision === 'APPROVE';
+          await client.query(
+            `INSERT INTO notifications (user_id, channel, subject, body, data)
+             VALUES ($1, 'IN_APP', $2, $3, $4::jsonb)`,
+            [
+              seller.user_id,
+              approved ? 'Product approved' : 'Product needs changes',
+              approved
+                ? 'Your product passed Super Admin verification.'
+                : `Your product was rejected: ${dto.reviewNote?.trim() ?? ''}`,
+              JSON.stringify({
+                productId,
+                status: updated.status,
+                rejectionReason: approved ? null : dto.reviewNote?.trim(),
+              }),
+            ],
+          );
+        }
       }
 
       await this.audit.record(

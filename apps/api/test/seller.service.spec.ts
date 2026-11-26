@@ -25,7 +25,11 @@ describe('SellerService membership eligibility', () => {
     ),
   };
   const audit = { record: jest.fn() };
-  const service = new SellerService(database as never, audit as never);
+  const service = new SellerService(
+    database as never,
+    audit as never,
+    { requireReverification: jest.fn().mockResolvedValue(false) } as never,
+  );
   const sellerApplication = {
     sellerType: 'RETAILER' as const,
     businessName: 'Example Business',
@@ -50,6 +54,35 @@ describe('SellerService membership eligibility', () => {
     );
     transactionClient.query.mockResolvedValue({ rows: [], rowCount: 0 });
     audit.record.mockResolvedValue(undefined);
+  });
+
+  it('blocks seller workspace access unless application and KYC are verified', async () => {
+    database.query.mockResolvedValueOnce({
+      rows: [{
+        id: 'seller-id',
+        onboarding_status: 'APPROVED',
+        kyc_status: 'IN_REVIEW',
+      }],
+      rowCount: 1,
+    });
+
+    await expect(service.getSellerIdByUserId('user-id')).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(database.query.mock.calls[0]?.[0]).toContain('WHERE user_id = $1');
+  });
+
+  it('allows seller workspace access after approved KYC verification', async () => {
+    database.query.mockResolvedValueOnce({
+      rows: [{
+        id: 'seller-id',
+        onboarding_status: 'APPROVED',
+        kyc_status: 'VERIFIED',
+      }],
+      rowCount: 1,
+    });
+
+    await expect(service.getSellerIdByUserId('user-id')).resolves.toBe('seller-id');
   });
 
   it('requires a successful started SELLER membership payment and current terms', async () => {
@@ -1158,6 +1191,207 @@ describe('SellerService membership eligibility', () => {
     ).rejects.toThrow(NotFoundException);
 
     expect(database.query).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists seller products with category, stock, and variant summary data', async () => {
+    const product = {
+      id: 'product-id',
+      category_name: 'Electronics',
+      on_hand_quantity: '8',
+      reserved_quantity: '2',
+      variant_count: '3',
+      variant_price_ranges: [{
+        currency: 'NGN',
+        minPriceMinor: '10000',
+        maxPriceMinor: '25000',
+      }],
+    };
+    database.query.mockResolvedValueOnce({ rows: [product], rowCount: 1 });
+
+    await expect(service.listSellerProducts('user-id')).resolves.toEqual([product]);
+
+    const query = String(database.query.mock.calls[0]?.[0]);
+    expect(query).toContain('category.name AS category_name');
+    expect(query).toContain('on_hand_quantity');
+    expect(query).toContain('reserved_quantity');
+    expect(query).toContain('variant_count');
+    expect(query).toContain('variant_price_ranges');
+    expect(query).toContain('MIN(price_minor)');
+    expect(database.query.mock.calls[0]?.[1]).toEqual(['user-id']);
+  });
+
+  it('includes variant specifications and stock in Super Admin product listings', async () => {
+    const product = {
+      id: 'product-id',
+      name: 'Variant product',
+      variants: [{
+        sku: 'SKU-SIZE-42',
+        priceMinor: '25000',
+        currency: 'NGN',
+        enabled: true,
+        onHandQuantity: 4,
+        attributeValues: [{ attributeName: 'Size', value: '42' }],
+      }],
+    };
+    database.query
+      .mockResolvedValueOnce({ rows: [{ total: '1' }], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [product], rowCount: 1 });
+
+    await expect(
+      service.listAdminProducts({ page: 2, limit: 10, status: 'PENDING' }),
+    ).resolves.toMatchObject({
+      items: [product],
+      total: 1,
+      page: 2,
+      limit: 10,
+    });
+
+    const query = String(database.query.mock.calls[1]?.[0]);
+    expect(query).toContain("'sku', variant.sku");
+    expect(query).toContain("'onHandQuantity'");
+    expect(query).toContain("'attributeName', attribute.name");
+    expect(database.query.mock.calls[1]?.[1]).toEqual([
+      'PENDING',
+      null,
+      null,
+      10,
+      10,
+    ]);
+  });
+
+  it('submits an eligible seller product to moderation without publishing it', async () => {
+    transactionClient.query
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'product-id',
+          category_id: 'category-id',
+          status: 'DRAFT',
+          enabled: false,
+          onboarding_status: 'APPROVED',
+          kyc_status: 'VERIFIED',
+          risk_status: 'NORMAL',
+          category_enabled: true,
+          has_base_price: true,
+          has_valid_variant_price: false,
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{ id: 'product-id', status: 'SUBMITTED', enabled: false }],
+      });
+
+    await expect(
+      service.submitSellerProductForReview('user-id', 'product-id'),
+    ).resolves.toEqual({
+      id: 'product-id',
+      status: 'SUBMITTED',
+      enabled: false,
+    });
+
+    expect(String(transactionClient.query.mock.calls[2]?.[0])).toContain(
+      "SET status = 'SUBMITTED'",
+    );
+    expect(String(transactionClient.query.mock.calls[2]?.[0])).toContain(
+      'review_note = NULL',
+    );
+    const attributeValidationQuery = String(
+      transactionClient.query.mock.calls[1]?.[0],
+    );
+    expect(attributeValidationQuery).toContain("WHEN 'TEXT' THEN");
+    expect(attributeValidationQuery).not.toContain('allowed_value');
+    expect(attributeValidationQuery).not.toContain('matching_count');
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'MARKETPLACE_PRODUCT_SUBMITTED' }),
+      transactionClient,
+    );
+  });
+
+  it('prevents submission until required attributes are completed', async () => {
+    transactionClient.query
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'product-id',
+          category_id: 'category-id',
+          status: 'DRAFT',
+          enabled: false,
+          onboarding_status: 'APPROVED',
+          kyc_status: 'VERIFIED',
+          risk_status: 'NORMAL',
+          category_enabled: true,
+          has_base_price: true,
+          has_valid_variant_price: false,
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [{ name: 'Color' }] });
+
+    await expect(
+      service.submitSellerProductForReview('user-id', 'product-id'),
+    ).rejects.toThrow('Complete or correct these product attributes before review: Color');
+    expect(transactionClient.query).toHaveBeenCalledTimes(2);
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('prevents submitting enabled variants without defining attributes or inventory', async () => {
+    transactionClient.query
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'product-id',
+          category_id: 'category-id',
+          status: 'DRAFT',
+          enabled: false,
+          onboarding_status: 'APPROVED',
+          kyc_status: 'VERIFIED',
+          risk_status: 'NORMAL',
+          category_enabled: true,
+          has_base_price: false,
+          has_valid_variant_price: true,
+          has_variants: true,
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ sku: 'SKU-INCOMPLETE' }] });
+
+    await expect(
+      service.submitSellerProductForReview('user-id', 'product-id'),
+    ).rejects.toThrow('SKU-INCOMPLETE');
+    expect(transactionClient.query.mock.calls[2]?.[0]).toContain(
+      'attribute.variant_defining = true',
+    );
+    expect(transactionClient.query.mock.calls[2]?.[0]).toContain(
+      'marketplace_product_inventory',
+    );
+    expect(transactionClient.query).toHaveBeenCalledTimes(3);
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ onboarding_status: 'UNDER_REVIEW' }, ForbiddenException],
+    [{ kyc_status: 'PENDING' }, ForbiddenException],
+    [{ risk_status: 'RESTRICTED' }, ForbiddenException],
+    [{ status: 'LIVE' }, ConflictException],
+    [{ category_enabled: false }, ConflictException],
+    [{ has_base_price: false }, ConflictException],
+  ])('blocks product submission when seller or product gates fail', async (changes, exception) => {
+    transactionClient.query.mockResolvedValueOnce({
+      rows: [{
+        id: 'product-id',
+        status: 'DRAFT',
+        enabled: false,
+        onboarding_status: 'APPROVED',
+        kyc_status: 'VERIFIED',
+        risk_status: 'NORMAL',
+        category_enabled: true,
+        has_base_price: true,
+        has_valid_variant_price: false,
+        ...changes,
+      }],
+    });
+
+    await expect(
+      service.submitSellerProductForReview('user-id', 'product-id'),
+    ).rejects.toThrow(exception);
+    expect(transactionClient.query).toHaveBeenCalledTimes(1);
+    expect(audit.record).not.toHaveBeenCalled();
   });
 
 });

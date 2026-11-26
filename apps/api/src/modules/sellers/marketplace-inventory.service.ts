@@ -23,13 +23,13 @@ interface InventoryRow {
 }
 
 export interface MarketplaceInventory {
-  id: string;
+  id: string | null;
   productId: string;
   variantId: string | null;
   onHandQuantity: number;
   reservedQuantity: number;
-  createdAt: Date;
-  updatedAt: Date;
+  createdAt: Date | null;
+  updatedAt: Date | null;
 }
 
 @Injectable()
@@ -157,7 +157,10 @@ export class MarketplaceInventoryService {
       `SELECT product.id
        FROM marketplace_products product
        JOIN marketplace_sellers seller ON seller.id = product.seller_id
-       WHERE seller.user_id = $1 AND product.id = $2
+       WHERE seller.user_id = $1
+         AND product.id = $2
+         AND seller.onboarding_status = 'APPROVED'
+         AND seller.kyc_status = 'VERIFIED'
        ${lock ? 'FOR UPDATE OF product' : ''}`,
       [userId, productId],
     );
@@ -220,7 +223,15 @@ export class MarketplaceInventoryService {
     );
     const inventory = result.rows[0];
     if (!inventory) {
-      throw new NotFoundException('Inventory has not been configured');
+      return {
+        id: null,
+        productId,
+        variantId,
+        onHandQuantity: 0,
+        reservedQuantity: 0,
+        createdAt: null,
+        updatedAt: null,
+      };
     }
     return this.mapInventory(inventory);
   }

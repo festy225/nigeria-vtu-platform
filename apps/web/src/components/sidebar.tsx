@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from './providers/auth-provider';
 import { Brand } from './brand';
+import { isSellerWorkspacePath } from '@/lib/seller-workspace';
 
 
 function NavigationIcon({ label }: { label: string }) {
@@ -28,6 +29,8 @@ function NavigationIcon({ label }: { label: string }) {
     'Feature configuration': <><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" /><circle cx="12" cy="12" r="5" /></>,
     'User management': <><circle cx="9" cy="8" r="3" /><path d="M3 20v-1a6 6 0 0 1 12 0v1M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5v1" /></>,
     'Seller applications': <><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></>,
+    'Product management': <><path d="M4 5h16M4 12h16M4 19h16" /><circle cx="7" cy="5" r="1" /><circle cx="7" cy="12" r="1" /><circle cx="7" cy="19" r="1" /></>,
+    'Product attributes': <><path d="M4 5h16M4 12h10M4 19h16" /><circle cx="18" cy="12" r="2" /><path d="M7 3v4M10 10v4M14 17v4" /></>,
   };
 
   return (
@@ -75,6 +78,8 @@ const adminLinks: NavigationLink[] = [
   { label: 'Feature configuration', href: '/dashboard/admin/features', marker: 'F', roles: ['SUPER_ADMIN'] },
   { label: 'User management', href: '/dashboard/admin/users', marker: 'U', roles: ['SUPER_ADMIN'] },
   { label: 'Seller applications', href: '/dashboard/admin/sellers', marker: 'S', roles: ['SUPER_ADMIN'] },
+  { label: 'Product management', href: '/dashboard/admin/products', marker: 'P', roles: ['SUPER_ADMIN'] },
+  { label: 'Product attributes', href: '/dashboard/admin/product-attributes', marker: 'A', roles: ['SUPER_ADMIN'] },
 ];
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
@@ -88,7 +93,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       (link.label !== 'Become a Seller' || !isSeller),
   );
 
-  if (pathname.startsWith('/dashboard/business/seller/dashboard')) {
+  if (isSellerWorkspacePath(pathname)) {
     return null;
   }
 

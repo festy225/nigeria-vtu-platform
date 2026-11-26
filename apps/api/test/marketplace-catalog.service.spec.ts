@@ -48,6 +48,12 @@ describe('MarketplaceCatalogService', () => {
     expect(database.query.mock.calls[0]?.[0]).toContain(
       'product.enabled = true',
     );
+    expect(database.query.mock.calls[0]?.[0]).toContain(
+      "seller.kyc_status = 'VERIFIED'",
+    );
+    expect(database.query.mock.calls[0]?.[0]).toContain(
+      "seller.risk_status IN ('NORMAL', 'WATCH')",
+    );
   });
 
   it('returns enabled configured variants and their server-side prices', async () => {
@@ -62,6 +68,8 @@ describe('MarketplaceCatalogService', () => {
             sku: 'SKU-1',
             price_minor: '875',
             currency: 'USD',
+            available_quantity: 0,
+            image_media_id: 'media-id',
             attribute_id: 'attribute-id',
             attribute_code: 'material',
             attribute_name: 'Material',
@@ -82,6 +90,8 @@ describe('MarketplaceCatalogService', () => {
           sku: 'SKU-1',
           priceMinor: 875,
           currency: 'USD',
+          availableQuantity: 0,
+          imageUrl: `/api/v1/marketplace/products/${product.id}/media/media-id`,
           attributeValues: [
             {
               attributeName: 'Material',
@@ -93,6 +103,9 @@ describe('MarketplaceCatalogService', () => {
     });
     expect(database.query.mock.calls[1]?.[0]).toContain(
       'variant.enabled = true',
+    );
+    expect(database.query.mock.calls[1]?.[0]).toContain(
+      'marketplace_product_inventory',
     );
   });
 

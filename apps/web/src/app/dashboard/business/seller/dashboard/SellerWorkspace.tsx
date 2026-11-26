@@ -4,17 +4,12 @@ import Link from 'next/link';
 import { createContext, useContext, useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { api, type SellerApplication } from '@/lib/api';
+import { sellerWorkspaceNavigation } from '@/lib/seller-workspace';
 
 type WorkspaceState = {
   application: SellerApplication | null;
   loading: boolean;
   error: string;
-};
-
-type WorkspaceNavigationItem = {
-  label: string;
-  href: string;
-  icon?: 'store';
 };
 
 const WorkspaceContext = createContext<WorkspaceState>({
@@ -26,22 +21,6 @@ const WorkspaceContext = createContext<WorkspaceState>({
 export function useSellerWorkspace() {
   return useContext(WorkspaceContext);
 }
-
-const navigation: WorkspaceNavigationItem[] = [
-  { label: 'Overview', href: '/dashboard/business/seller/dashboard' },
-  { label: 'Inventory', href: '/dashboard/business/seller/dashboard/inventory' },
-  { label: 'Customers', href: '/dashboard/business/seller/dashboard/customers' },
-  { label: 'Sales & Analytics', href: '/dashboard/business/seller/dashboard/analytics' },
-  { label: 'Earnings', href: '/dashboard/business/seller/dashboard/earnings' },
-  { label: 'Payouts', href: '/dashboard/business/seller/dashboard/payouts' },
-  { label: 'Promotions', href: '/dashboard/business/seller/dashboard/promotions' },
-  { label: 'Verification', href: '/dashboard/business/seller/dashboard/verification' },
-  { label: 'KYC / Business Information', href: '/dashboard/business/seller/dashboard/information' },
-  { label: 'Become a Wholesaler', href: '/dashboard/business/seller/dashboard/wholesaler', icon: 'store' },
-  { label: 'Become a Distributor', href: '/dashboard/business/seller/dashboard/distributor', icon: 'store' },
-  { label: 'Support', href: '/dashboard/business/seller/dashboard/support' },
-  { label: 'Settings', href: '/dashboard/business/seller/dashboard/settings' },
-];
 
 export function SellerWorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -117,13 +96,14 @@ export function SellerWorkspaceShell({ children }: { children: React.ReactNode }
               <p className="mt-1 text-lg font-bold text-[#08205B]">Seller workspace</p>
             </div>
             <nav className="mt-6 space-y-1" aria-label="Seller workspace navigation">
-              {navigation.map((item) => {
+              {sellerWorkspaceNavigation.map((item) => {
                 if (
                   item.href.endsWith('/distributor') &&
                   workspace.application?.seller_type !== 'WHOLESALER' &&
                   workspace.application?.seller_type !== 'DISTRIBUTOR'
                 ) return null;
-                const active = pathname === item.href;
+                const active = pathname === item.href ||
+                  (item.label === 'Products' && pathname.startsWith(`${item.href}/`));
                 return (
                   <Link
                     key={item.href}
@@ -141,18 +121,6 @@ export function SellerWorkspaceShell({ children }: { children: React.ReactNode }
                 );
               })}
             </nav>
-            <div className="mt-6 border-t border-slate-100 pt-4">
-              <Link
-                href="/dashboard/business/seller/orders"
-                className={`block rounded-md border-l-2 px-3 py-2.5 text-sm font-medium transition ${
-                  pathname === '/dashboard/business/seller/orders'
-                    ? 'border-[#00D4A3] bg-[#F0FBF8] text-[#08205B]'
-                    : 'border-transparent text-slate-600 hover:bg-slate-50 hover:text-[#08205B]'
-                }`}
-              >
-                Orders
-              </Link>
-            </div>
           </aside>
 
           <div className="min-w-0 flex-1">
@@ -192,7 +160,7 @@ export function SellerWorkspaceShell({ children }: { children: React.ReactNode }
                   aria-label="Seller workspace navigation"
                   className="mt-4 grid grid-cols-2 gap-1 border-t border-slate-100 pt-3 sm:grid-cols-3"
                 >
-                  {[...navigation, { label: 'Orders', href: '/dashboard/business/seller/orders' }].map((item) => {
+                  {sellerWorkspaceNavigation.map((item) => {
                     if (
                       item.href.endsWith('/distributor') &&
                       workspace.application?.seller_type !== 'WHOLESALER' &&

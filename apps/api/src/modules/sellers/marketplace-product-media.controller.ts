@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
-import { Public } from '../../common/auth/auth.decorators';
+import { Public, Roles } from '../../common/auth/auth.decorators';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import { FeatureGuard } from '../../common/features/feature.guard';
 import { RequiresFeature } from '../../common/features/feature.decorator';
@@ -54,6 +54,29 @@ export class MarketplaceProductMediaController {
       ipAddress: request.ip,
       userAgent: request.get('user-agent') ?? undefined,
     });
+  }
+
+  @Get('sellers/admin/products/:id/media')
+  @Roles('SUPER_ADMIN')
+  @RequiresFeature('MARKETPLACE_ENABLED')
+  listAdminMedia(@Param('id', new ParseUUIDPipe()) productId: string) {
+    return this.media.listAdminMedia(productId);
+  }
+
+  @Get('sellers/admin/products/:id/media/:mediaId')
+  @Roles('SUPER_ADMIN')
+  @RequiresFeature('MARKETPLACE_ENABLED')
+  async adminMedia(
+    @Param('id', new ParseUUIDPipe()) productId: string,
+    @Param('mediaId', new ParseUUIDPipe()) mediaId: string,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.media.getAdminMedia(productId, mediaId);
+    response.setHeader('Content-Type', result.mimeType);
+    response.setHeader('Content-Disposition', 'inline');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Cache-Control', 'private, no-store');
+    return new StreamableFile(result.bytes);
   }
 
   @Get('marketplace/products/:id/media/:mediaId')

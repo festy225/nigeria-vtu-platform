@@ -1,17 +1,44 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtAuthGuard } from '../src/common/auth/jwt-auth.guard';
-import { IS_PUBLIC_KEY } from '../src/common/auth/auth.decorators';
+import { IS_PUBLIC_KEY, ROLES_KEY } from '../src/common/auth/auth.decorators';
+import { RolesGuard } from '../src/common/auth/roles.guard';
 import { KycController } from '../src/modules/kyc/kyc.controller';
+import { KycAdminController, KycSellerDocumentsController } from '../src/modules/kyc/kyc-documents.controller';
+import { KycDetailsDto } from '../src/modules/kyc/kyc.dto';
+import { validate } from 'class-validator';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 describe('KycController', () => {
-  const initiateHandler = KycController.prototype.initiate;
-  const statusHandler = KycController.prototype.getStatus;
+  const initiateHandler = KycController.prototype.initiate.bind(KycController.prototype);
+  const statusHandler = KycController.prototype.getStatus.bind(KycController.prototype);
 
   it('keeps seller KYC endpoints behind the global JWT guard', () => {
     const reflector = new Reflector();
     expect(reflector.get(IS_PUBLIC_KEY, initiateHandler)).toBeUndefined();
     expect(reflector.get(IS_PUBLIC_KEY, statusHandler)).toBeUndefined();
+  });
+
+  it('allows authenticated approved sellers into onboarding without requiring the SELLER role', () => {
+    const reflector = new Reflector();
+    expect(reflector.get(ROLES_KEY, KycController)).toBeUndefined();
+    expect(reflector.get(ROLES_KEY, KycSellerDocumentsController)).toBeUndefined();
+    expect(reflector.get(IS_PUBLIC_KEY, KycSellerDocumentsController)).toBeUndefined();
+    expect(reflector.get(ROLES_KEY, KycAdminController)).toEqual(['SUPER_ADMIN']);
+  });
+
+  it('accepts basic identity and address information without a BVN field', async () => {
+    const dto = Object.assign(new KycDetailsDto(), {
+      legalName: 'Seller Example',
+      identityDocumentType: 'Passport',
+      addressLine: '10 Market Street',
+      city: 'Lagos',
+      stateProvince: 'Lagos',
+      countryCode: 'NG',
+    });
+    await expect(validate(dto)).resolves.toHaveLength(0);
+    expect(dto).not.toHaveProperty('bvn');
   });
 
   it('blocks unauthenticated KYC initiation with the existing JWT guard', async () => {
@@ -96,5 +123,61 @@ describe('KycController', () => {
     );
     expect(result.status).toBe('IN_REVIEW');
     expect(result).not.toHaveProperty('providerReference');
+  });
+
+  it('requires SUPER_ADMIN to use the admin KYC document download workflow', () => {
+    const reflector = new Reflector();
+    const guard = new RolesGuard(reflector);
+    const contextFor = (roles: string[]) =>
+      ({
+        getHandler: () => KycAdminController.prototype.downloadDocument,
+        getClass: () => KycAdminController,
+        switchToHttp: () => ({
+          getRequest: () => ({ user: { id: 'user-1', roles } }),
+        }),
+      }) as unknown as ExecutionContext;
+
+    for (const roleSet of [['SELLER'], ['CUSTOMER'], ['ADMIN']]) {
+      expect(() => guard.canActivate(contextFor(roleSet))).toThrow(
+        ForbiddenException,
+      );
+    }
+    expect(guard.canActivate(contextFor(['SUPER_ADMIN']))).toBe(true);
+  });
+
+  it('keeps seller-facing KYC upload and status without a download control', async () => {
+    const page = await readFile(
+      join(__dirname, '../../web/src/app/dashboard/business/seller/kyc/page.tsx'),
+      'utf8',
+    );
+    expect(page).not.toMatch(/>\s*Download\s*<|downloadDocument|downloadSellerKycDocument/i);
+    expect(page).toContain('uploadSellerKycDocument');
+    expect(page).toContain('original_filename');
+    expect(page).toContain('verification_status');
+  });
+
+  it('refreshes seller access before navigating to the actual Seller Dashboard route', async () => {
+    const page = await readFile(
+      join(__dirname, '../../web/src/app/dashboard/business/seller/kyc/page.tsx'),
+      'utf8',
+    );
+    const applicationPage = await readFile(
+      join(__dirname, '../../web/src/app/dashboard/business/seller/page.tsx'),
+      'utf8',
+    );
+    const guard = await readFile(
+      join(__dirname, '../../web/src/components/protected-route.tsx'),
+      'utf8',
+    );
+
+    expect(page).toMatch(
+      /await refreshUser\(\);\s*router\.push\('\/dashboard\/business\/seller\/dashboard'\)/,
+    );
+    expect(applicationPage).toMatch(
+      /await refreshUser\(\);\s*router\.push\('\/dashboard\/business\/seller\/dashboard'\)/,
+    );
+    expect(guard).toContain("roles.includes('SELLER')");
+    expect(guard).toContain("'/dashboard/business/seller'");
+    expect(guard).toContain('hasRole(...roles)');
   });
 });

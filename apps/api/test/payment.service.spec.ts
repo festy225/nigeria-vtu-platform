@@ -113,6 +113,7 @@ const marketplaceCartService = {
       },
       providerRecord: { id: 'provider-id' },
     });
+
     provider.initializePayment.mockResolvedValue({
       providerName: provider.name,
       providerReference: 'provider-ref',
@@ -167,6 +168,7 @@ const marketplaceCartService = {
         }],
       })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
           id: 'marketplace-order-id',
@@ -176,6 +178,7 @@ const marketplaceCartService = {
           currency: 'NGN',
         }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
@@ -251,6 +254,7 @@ const marketplaceCartService = {
         }],
       })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
           id: 'marketplace-order-id',
@@ -260,6 +264,7 @@ const marketplaceCartService = {
           currency: 'NGN',
         }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
@@ -338,6 +343,30 @@ const marketplaceCartService = {
     expect(providers.getProviderRegistration).not.toHaveBeenCalled();
   });
 
+  it('does not initialize payment for an order whose product has lost eligibility', async () => {
+    client.query
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'marketplace-order-id',
+          customer_id: 'user-id',
+          status: 'PENDING_PAYMENT',
+          total_minor: '2750',
+          currency: 'NGN',
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [{ id: 'order-item-id' }] });
+
+    await expect(
+      service.createMarketplacePaymentIntent(
+        'user-id',
+        'user@example.test',
+        { orderId: 'marketplace-order-id' },
+      ),
+    ).rejects.toThrow('product that is no longer available');
+    expect(providers.getProviderRegistration).not.toHaveBeenCalled();
+    expect(provider.initializePayment).not.toHaveBeenCalled();
+  });
+
   it('rejects zero-total orders without creating a payment', async () => {
     client.query.mockResolvedValueOnce({
       rows: [{
@@ -371,6 +400,7 @@ const marketplaceCartService = {
           currency: 'NGN',
         }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
           payment_id: 'payment-id',
@@ -410,6 +440,7 @@ const marketplaceCartService = {
           currency: 'NGN',
         }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
           payment_id: 'payment-id',
@@ -461,7 +492,7 @@ const marketplaceCartService = {
       ),
     ).rejects.toThrow(ServiceUnavailableException);
 
-    expect(client.query).toHaveBeenCalledTimes(2);
+    expect(client.query).toHaveBeenCalledTimes(3);
     expect(provider.initializePayment).not.toHaveBeenCalled();
   });
 
@@ -1297,6 +1328,7 @@ const marketplaceCartService = {
           currency: 'USD',
         }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{ id: 'item-1' }, { id: 'item-2' }],
       })
@@ -1718,6 +1750,7 @@ it('skips settlement if the payment has already changed before recovery locks it
           currency: 'USD',
         }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{ id: 'item-1' }, { id: 'item-2' }],
       })
@@ -1755,6 +1788,34 @@ it('skips settlement if the payment has already changed before recovery locks it
       'payment-id',
     ]);
     expect(walletService.creditWithClient).not.toHaveBeenCalled();
+  });
+
+  it('refuses to settle a payment after its product has returned to verification', async () => {
+    configureWebhook('SUCCESS');
+    client.query
+      .mockResolvedValueOnce({
+        rows: [{
+          ...webhookPayment('PENDING', 'MARKETPLACE_ORDER'),
+          marketplace_order_id: 'marketplace-order-id',
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'marketplace-order-id',
+          customer_id: 'user-id',
+          status: 'PENDING_PAYMENT',
+          total_minor: '12000',
+          currency: 'USD',
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [{ id: 'unverified-order-item' }] });
+
+    await expect(
+      service.completeFromWebhook(webhookPayload()),
+    ).rejects.toThrow('product that is no longer available');
+    expect(marketplaceOrderService.consumeInventoryReservation).not.toHaveBeenCalled();
+    expect(marketplaceOrderService.placePendingPaymentOrder).not.toHaveBeenCalled();
+    expect(marketplaceCartService.finalizePendingOrderCart).not.toHaveBeenCalled();
   });
 
   it('rejects a late successful webhook for a failed marketplace payment', async () => {
@@ -1840,6 +1901,7 @@ it('skips settlement if the payment has already changed before recovery locks it
           currency: 'USD',
         }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{ id: 'item-1' }, { id: 'item-2' }],
       });

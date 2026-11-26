@@ -19,6 +19,8 @@ import { RolesGuard } from './common/auth/roles.guard';
         [
           resolve(process.cwd(), 'apps/api/.env'),
           resolve(process.cwd(), '.env'),
+          resolve(process.cwd(), '../.env'),
+          resolve(process.cwd(), '../../.env'),
           resolve(__dirname, '../.env'),
           resolve(__dirname, '../../../../.env'),
         ].find(existsSync) ?? resolve(process.cwd(), 'apps/api/.env'),

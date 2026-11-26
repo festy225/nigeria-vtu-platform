@@ -22,6 +22,7 @@ const pendingRecord = (overrides: Record<string, unknown> = {}) => ({
   provider_reference: null,
   submitted_at: null,
   verified_at: null,
+  reviewer_note: null,
   created_at: new Date('2026-10-03T10:00:00.000Z'),
   updated_at: new Date('2026-10-03T10:00:00.000Z'),
   ...overrides,
@@ -37,17 +38,10 @@ describe('KycService', () => {
       work(client),
     ),
   };
-  const audit = { record: jest.fn() };
-  const providers = {
-    getProvider: jest.fn().mockResolvedValue({
-      providerConfigurationId: 'provider-config-id',
-    }),
+  const audit = {
+    record: jest.fn<Promise<void>, [Record<string, unknown>, typeof client?]>(),
   };
-  const service = new KycService(
-    database as never,
-    audit as never,
-    providers as never,
-  );
+  const service = new KycService(database as never, audit as never);
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -57,21 +51,9 @@ describe('KycService', () => {
     client.query.mockResolvedValue({ rows: [] });
     database.query.mockResolvedValue({ rows: [] });
     audit.record.mockResolvedValue(undefined);
-    providers.getProvider.mockResolvedValue({
-      providerConfigurationId: 'provider-config-id',
-    });
   });
 
   it('creates a pending record only for an approved seller application', async () => {
-    database.query
-      .mockResolvedValueOnce({
-        rows: [{
-          id: 'seller-id',
-          user_id: 'user-id',
-          onboarding_status: 'APPROVED',
-        }],
-      })
-      .mockResolvedValueOnce({ rows: [] });
     client.query
       .mockResolvedValueOnce({
         rows: [{
@@ -95,8 +77,9 @@ describe('KycService', () => {
     expect(client.query.mock.calls[2]?.[1]).toEqual([
       'seller-id',
       'user-id',
-      'provider-config-id',
+      null,
     ]);
+    expect(database.query).not.toHaveBeenCalled();
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'KYC_VERIFICATION_STARTED',
@@ -108,7 +91,7 @@ describe('KycService', () => {
   });
 
   it('does not start KYC for a non-approved seller application', async () => {
-    database.query.mockResolvedValueOnce({
+    client.query.mockResolvedValueOnce({
       rows: [{
         id: 'seller-id',
         user_id: 'user-id',
@@ -120,8 +103,7 @@ describe('KycService', () => {
       service.startForApprovedSeller('user-id'),
     ).rejects.toThrow(ForbiddenException);
 
-    expect(database.query).toHaveBeenCalledTimes(1);
-    expect(providers.getProvider).not.toHaveBeenCalled();
+    expect(client.query).toHaveBeenCalledTimes(1);
     expect(audit.record).not.toHaveBeenCalled();
   });
 
@@ -141,6 +123,17 @@ describe('KycService', () => {
     expect(audit.record).not.toHaveBeenCalled();
   });
 
+  it('does not change status when provider status communication fails', async () => {
+    await expect(
+      service.recordVerificationResult('kyc-id', {
+        communicationSucceeded: false,
+        providerReference: 'external-reference',
+        decision: 'CONFIRMED',
+      }),
+    ).rejects.toThrow(ServiceUnavailableException);
+    expect(database.withTransaction).not.toHaveBeenCalled();
+  });
+
   it('does not treat an unapproved seller as KYC VERIFIED', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [pendingRecord()] })
@@ -158,7 +151,77 @@ describe('KycService', () => {
     expect(audit.record).not.toHaveBeenCalled();
   });
 
-  it('normalizes a generic provider decision into a platform KYC status', async () => {
+  it('only lets an administrator verify a submitted KYC file with accepted required documents', async () => {
+    client.query
+      .mockResolvedValueOnce({
+        rows: [pendingRecord({ status: 'IN_REVIEW' })],
+      })
+      .mockResolvedValueOnce({ rows: [{ onboarding_status: 'APPROVED' }] })
+      .mockResolvedValueOnce({
+        rows: [{
+          business_registration_status: 'UNREGISTERED',
+          has_details: true,
+          has_identity: true,
+          has_address: true,
+          has_cac: false,
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [pendingRecord({ status: 'VERIFIED', verified_at: new Date() })],
+      })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{ id: 'seller-role-id', code: 'SELLER' }],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const result = await service.setAdminReviewStatus(
+      'kyc-id',
+      'VERIFIED',
+      'admin-id',
+    );
+
+    expect(result.status).toBe('VERIFIED');
+    expect(client.query).toHaveBeenCalledTimes(7);
+    expect(String(client.query.mock.calls[6]?.[0])).toContain('INSERT INTO user_roles');
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId: 'admin-id',
+        action: 'KYC_VERIFICATION_STATUS_CHANGED',
+        afterData: {
+          status: 'VERIFIED',
+          source: 'ADMIN_REVIEW',
+          reasonCode: 'ADMIN_REVIEW',
+        },
+      }),
+      client,
+    );
+  });
+
+  it('rejects administrator verification until accepted documents are complete', async () => {
+    client.query
+      .mockResolvedValueOnce({
+        rows: [pendingRecord({ status: 'IN_REVIEW' })],
+      })
+      .mockResolvedValueOnce({ rows: [{ onboarding_status: 'APPROVED' }] })
+      .mockResolvedValueOnce({
+        rows: [{
+          business_registration_status: 'REGISTERED',
+          has_details: true,
+          has_identity: true,
+          has_address: true,
+          has_cac: false,
+        }],
+      });
+
+    await expect(
+      service.setAdminReviewStatus('kyc-id', 'VERIFIED', 'admin-id'),
+    ).rejects.toThrow('required documents must be accepted');
+    expect(client.query).toHaveBeenCalledTimes(3);
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('normalizes a generic provider decision into a platform KYC status', () => {
     expect(normalizeKycProviderDecision('REVIEW_REQUIRED')).toBe('IN_REVIEW');
     expect(normalizeKycProviderDecision('INFORMATION_REQUIRED')).toBe(
       'MORE_INFORMATION_REQUIRED',
@@ -294,6 +357,9 @@ describe('KycService', () => {
       'opaque-provider-reference',
       false,
       'kyc-id',
+      false,
+      null,
+      false,
     ]);
   });
 
@@ -342,7 +408,7 @@ describe('KycService', () => {
   });
 
   it('returns existing pending verification instead of creating another record', async () => {
-    database.query
+    client.query
       .mockResolvedValueOnce({
         rows: [{
           id: 'seller-id',
@@ -355,38 +421,141 @@ describe('KycService', () => {
     const result = await service.startForApprovedSeller('user-id');
 
     expect(result.status).toBe('PENDING');
-    expect(database.query).toHaveBeenCalledTimes(2);
-    expect(providers.getProvider).not.toHaveBeenCalled();
+    expect(client.query).toHaveBeenCalledTimes(2);
     expect(audit.record).not.toHaveBeenCalled();
   });
 
-  it('audits provider resolution failure without logging provider details', async () => {
-    database.query.mockResolvedValueOnce({
+  it('creates KYC without resolving or requiring a provider', async () => {
+    client.query
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'seller-id',
+          user_id: 'user-id',
+          onboarding_status: 'APPROVED',
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [pendingRecord()] });
+
+    await service.startForApprovedSeller('user-id');
+
+    expect(client.query.mock.calls[2]?.[1]).toEqual([
+      'seller-id',
+      'user-id',
+      null,
+    ]);
+  });
+
+  it('submits individual seller KYC for internal review without requiring CAC', async () => {
+    client.query
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'kyc-id',
+          seller_id: 'seller-id',
+          user_id: 'user-id',
+          status: 'PENDING',
+          business_registration_status: 'UNREGISTERED',
+          has_details: true,
+          has_identity: true,
+          has_address: true,
+          has_cac: false,
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [pendingRecord({ status: 'IN_REVIEW' })] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const result = await service.submitForReview('user-id');
+
+    expect(result.status).toBe('IN_REVIEW');
+    expect(client.query).toHaveBeenCalledTimes(4);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'KYC_SUBMITTED_FOR_REVIEW',
+        afterData: { status: 'IN_REVIEW' },
+      }),
+      client,
+    );
+  });
+
+  it('requires CAC for registered businesses when submitting KYC for review', async () => {
+    client.query.mockResolvedValueOnce({
+      rows: [{
+        id: 'kyc-id',
+        seller_id: 'seller-id',
+        user_id: 'user-id',
+        status: 'PENDING',
+        business_registration_status: 'REGISTERED',
+        has_details: true,
+        has_identity: true,
+        has_address: true,
+        has_cac: false,
+      }],
+    });
+
+    await expect(service.submitForReview('user-id')).rejects.toThrow(
+      'Registered businesses must provide a CAC certificate',
+    );
+    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('saves identity and address details without recording their values in audit data', async () => {
+    client.query
+      .mockResolvedValueOnce({
+        rows: [{ id: 'kyc-id', status: 'PENDING' }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          legal_name: 'Seller Example',
+          identity_document_type: 'Passport',
+          address_line: 'Example Street',
+        }],
+      });
+
+    const result = await service.saveDetailsForAuthenticatedUser('user-id', {
+      legalName: 'Seller Example',
+      identityDocumentType: 'Passport',
+      addressLine: 'Example Street',
+      city: 'Lagos',
+      stateProvince: 'Lagos',
+      countryCode: 'NG',
+    });
+
+    expect(result).toHaveProperty('legal_name', 'Seller Example');
+    expect(client.query.mock.calls[1]?.[1]).toEqual([
+      'kyc-id',
+      'Seller Example',
+      'Passport',
+      'Example Street',
+      'Lagos',
+      'Lagos',
+      null,
+      'NG',
+    ]);
+    expect(JSON.stringify(audit.record.mock.calls[0]?.[0])).not.toContain(
+      'Seller Example',
+    );
+    expect(JSON.stringify(audit.record.mock.calls[0]?.[0])).not.toMatch(
+      /bvn|bank account|address_line/i,
+    );
+  });
+
+  it('records approval state without leaking personal or document data in audit', async () => {
+    client.query.mockResolvedValueOnce({
       rows: [{
         id: 'seller-id',
         user_id: 'user-id',
         onboarding_status: 'APPROVED',
       }],
-    }).mockResolvedValueOnce({ rows: [] });
-    providers.getProvider.mockRejectedValueOnce(
-      new ServiceUnavailableException('provider selection detail'),
-    );
+    }).mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+      rows: [pendingRecord()],
+    });
 
-    await expect(service.startForApprovedSeller('user-id')).rejects.toThrow(
-      ServiceUnavailableException,
-    );
+    await service.startForApprovedSeller('user-id');
 
-    expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({
-        actorId: 'user-id',
-        action: 'KYC_PROVIDER_RESOLUTION_FAILED',
-        resourceType: 'MARKETPLACE_SELLER_APPLICATION',
-        resourceId: 'seller-id',
-      }),
-    );
-    expect(JSON.stringify(audit.record.mock.calls[0]?.[0])).not.toContain(
-      'provider selection detail',
-    );
+    const auditPayload = JSON.stringify(audit.record.mock.calls[0]?.[0]);
+    expect(auditPayload).not.toMatch(/bvn|bank|storage_key|document contents/i);
   });
 
   it('returns KYC status only for the authenticated user account', async () => {

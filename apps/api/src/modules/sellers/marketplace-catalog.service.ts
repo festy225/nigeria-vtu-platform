@@ -24,6 +24,8 @@ interface MarketplaceCatalogVariantRow {
   sku: string;
   price_minor: string | number;
   currency: CurrencyCode;
+  available_quantity: string | number;
+  image_media_id: string | null;
   attribute_id: string | null;
   attribute_code: string | null;
   attribute_name: string | null;
@@ -50,6 +52,8 @@ export interface MarketplaceCatalogVariant {
   sku: string;
   priceMinor: number;
   currency: CurrencyCode;
+  availableQuantity: number;
+  imageUrl: string | null;
   attributeValues: Array<{
     attributeId: string;
     attributeCode: string;
@@ -82,6 +86,9 @@ export class MarketplaceCatalogService {
        WHERE product.status = 'LIVE'
          AND product.enabled = true
          AND category.enabled = true
+         AND seller.onboarding_status = 'APPROVED'
+         AND seller.kyc_status = 'VERIFIED'
+         AND seller.risk_status IN ('NORMAL', 'WATCH')
        ORDER BY product.created_at DESC, product.id`,
     );
 
@@ -129,6 +136,9 @@ export class MarketplaceCatalogService {
          AND product.status = 'LIVE'
          AND product.enabled = true
          AND category.enabled = true
+         AND seller.onboarding_status = 'APPROVED'
+         AND seller.kyc_status = 'VERIFIED'
+         AND seller.risk_status IN ('NORMAL', 'WATCH')
        ORDER BY product.created_at DESC, product.id`,
       [seller.id],
     );
@@ -162,7 +172,10 @@ export class MarketplaceCatalogService {
        WHERE product.id = $1
          AND product.status = 'LIVE'
          AND product.enabled = true
-         AND category.enabled = true`,
+         AND category.enabled = true
+         AND seller.onboarding_status = 'APPROVED'
+         AND seller.kyc_status = 'VERIFIED'
+         AND seller.risk_status IN ('NORMAL', 'WATCH')`,
       [productId],
     );
     const product = result.rows[0];
@@ -183,6 +196,9 @@ export class MarketplaceCatalogService {
     const result = await this.database.query<MarketplaceCatalogVariantRow>(
       `SELECT variant.id, variant.sku,
               variant.price_minor::text AS price_minor, variant.currency,
+              COALESCE(inventory.on_hand_quantity, 0)
+                - COALESCE(inventory.reserved_quantity, 0) AS available_quantity,
+              media.id AS image_media_id,
               attribute.id AS attribute_id, attribute.code AS attribute_code,
               attribute.name AS attribute_name,
               attribute_value.id AS value_id,
@@ -194,6 +210,13 @@ export class MarketplaceCatalogService {
         AND selected.product_id = variant.product_id
        LEFT JOIN marketplace_product_attributes attribute
          ON attribute.id = selected.attribute_id
+       LEFT JOIN marketplace_product_inventory inventory
+         ON inventory.product_id = variant.product_id
+        AND inventory.variant_id = variant.id
+       LEFT JOIN marketplace_product_media media
+         ON media.id = variant.image_media_id
+        AND media.product_id = variant.product_id
+        AND media.media_type = 'IMAGE'
        LEFT JOIN marketplace_product_attribute_values attribute_value
          ON attribute_value.id = selected.attribute_value_id
         AND attribute_value.attribute_id = selected.attribute_id
@@ -212,6 +235,10 @@ export class MarketplaceCatalogService {
           sku: row.sku,
           priceMinor: this.toSafeMinor(row.price_minor),
           currency: row.currency,
+          availableQuantity: this.toSafeQuantity(row.available_quantity),
+          imageUrl: row.image_media_id
+            ? `/api/v1/marketplace/products/${productId}/media/${row.image_media_id}`
+            : null,
           attributeValues: [],
         };
         variants.set(row.id, variant);
@@ -263,5 +290,15 @@ export class MarketplaceCatalogService {
       );
     }
     return amount;
+  }
+
+  private toSafeQuantity(value: string | number): number {
+    const quantity = typeof value === 'number' ? value : Number(value);
+    if (!Number.isSafeInteger(quantity) || quantity < 0) {
+      throw new ConflictException(
+        'Marketplace variant inventory is not available',
+      );
+    }
+    return quantity;
   }
 }

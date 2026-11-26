@@ -1,10 +1,16 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { useAuth } from './providers/auth-provider';
 import { Brand } from './brand';
 import { Sidebar } from './sidebar';
+import {
+  getAccountRoleLabel,
+  isSellerWorkspacePath,
+  sellerWorkspaceNavigation,
+} from '@/lib/seller-workspace';
 
 const dashboardDestinations = [
   { label: 'Dashboard', href: '/dashboard', hint: 'Overview and wallet summary' },
@@ -22,35 +28,44 @@ const dashboardDestinations = [
 ];
 
 export function Header() {
+  const pathname = usePathname();
   const { user, logout, hasRole } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [search, setSearch] = useState('');
   const isAdmin = hasRole('ADMIN', 'SUPER_ADMIN');
+  const isSellerWorkspace = isSellerWorkspacePath(pathname);
   const displayName = user?.email ?? user?.phone ?? 'Account';
-  const role = user?.roles?.includes('SUPER_ADMIN')
-    ? 'SUPER ADMIN'
-    : user?.roles?.includes('ADMIN')
-      ? 'ADMIN'
-      : user?.roles?.[0] ?? 'CUSTOMER';
+  const role = getAccountRoleLabel(user?.roles ?? [], isSellerWorkspace);
   const initial = displayName.charAt(0).toUpperCase();
   const results = useMemo(() => {
     const term = search.trim().toLowerCase();
     if (!term) return [];
-    return dashboardDestinations
-      .filter((item) => (!item.admin || isAdmin) && (item.label.toLowerCase().includes(term) || item.hint.toLowerCase().includes(term)))
+    const destinations = isSellerWorkspace
+      ? sellerWorkspaceNavigation
+          .filter((item) => item.label !== 'Become a Distributor')
+          .map(({ label, href }) => ({
+            label,
+            href,
+            hint: `Seller ${label.toLowerCase()}`,
+          }))
+      : dashboardDestinations;
+    return destinations
+      .filter((item) => (!('admin' in item) || !item.admin || isAdmin) && (item.label.toLowerCase().includes(term) || item.hint.toLowerCase().includes(term)))
       .filter((item, index, all) => all.findIndex((candidate) => candidate.href === item.href && candidate.label === item.label) === index)
       .slice(0, 6);
-  }, [search, isAdmin]);
+  }, [search, isAdmin, isSellerWorkspace]);
 
   return (
     <>
       <header className="sticky top-0 z-20 flex min-h-20 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 py-3 backdrop-blur sm:px-6 lg:px-8">
         <div className="flex shrink-0 items-center gap-3 lg:hidden">
-          <button type="button" onClick={() => setMobileNavOpen(true)} className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 transition hover:bg-slate-50" aria-label="Open navigation">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-5 w-5"><path strokeLinecap="round" d="M4 6h16M4 12h16M4 18h16" /></svg>
-          </button>
+          {!isSellerWorkspace && (
+            <button type="button" onClick={() => setMobileNavOpen(true)} className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-700 transition hover:bg-slate-50" aria-label="Open navigation">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-5 w-5"><path strokeLinecap="round" d="M4 6h16M4 12h16M4 18h16" /></svg>
+            </button>
+          )}
           <Brand compact />
         </div>
 

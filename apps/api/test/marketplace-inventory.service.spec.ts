@@ -213,6 +213,31 @@ describe('MarketplaceInventoryService', () => {
     expect(audit.record).not.toHaveBeenCalled();
   });
 
+  it('returns an empty inventory state without creating a record when none exists', async () => {
+    client.query
+      .mockResolvedValueOnce({ rows: [ownedProduct] })
+      .mockResolvedValueOnce({ rows: [{ has_variants: false }] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    await expect(
+      service.getProductInventory('user-id', productId),
+    ).resolves.toEqual({
+      id: null,
+      productId,
+      variantId: null,
+      onHandQuantity: 0,
+      reservedQuantity: 0,
+      createdAt: null,
+      updatedAt: null,
+    });
+    expect(client.query).toHaveBeenCalledTimes(3);
+    expect(String(client.query.mock.calls[2]?.[0])).toContain(
+      'marketplace_product_inventory',
+    );
+    expect(String(client.query.mock.calls[2]?.[0])).toMatch(/^\s*SELECT/i);
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
   it('rejects missing or cross-product variants', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [ownedProduct] })

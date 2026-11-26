@@ -67,6 +67,7 @@ describe('MarketplaceProductMediaService', () => {
       database as never,
       audit as never,
       config as never,
+      { requireReverification: jest.fn().mockResolvedValue(false) } as never,
     );
   });
 
@@ -183,6 +184,18 @@ describe('MarketplaceProductMediaService', () => {
     expect(String(database.query.mock.calls[0][0])).toContain("p.status = 'LIVE'");
     expect(String(database.query.mock.calls[0][0])).toContain('p.enabled = true');
     expect(String(database.query.mock.calls[0][0])).toContain('c.enabled = true');
+    expect(String(database.query.mock.calls[0][0])).toContain(
+      'marketplace_product_categories',
+    );
+    expect(String(database.query.mock.calls[0][0])).toContain(
+      "s.onboarding_status = 'APPROVED'",
+    );
+    expect(String(database.query.mock.calls[0][0])).toContain(
+      "s.kyc_status = 'VERIFIED'",
+    );
+    expect(String(database.query.mock.calls[0][0])).toContain(
+      "s.risk_status IN ('NORMAL', 'WATCH')",
+    );
   });
 
   it('returns not found when public media is not available for the product', async () => {

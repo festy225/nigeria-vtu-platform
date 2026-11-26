@@ -1,4 +1,14 @@
-import { IsInt, IsOptional, IsString, Length, Matches } from 'class-validator';
+import {
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  MaxLength,
+} from 'class-validator';
+import { MARKETPLACE_PRODUCT_ATTRIBUTE_TYPES } from '../marketplace-attribute.types';
 
 export class CreateMarketplaceAttributeDto {
   @IsString()
@@ -9,6 +19,22 @@ export class CreateMarketplaceAttributeDto {
   @IsString()
   @Length(1, 160)
   name!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  description?: string | null;
+
+  @IsEnum(MARKETPLACE_PRODUCT_ATTRIBUTE_TYPES)
+  attributeType!: (typeof MARKETPLACE_PRODUCT_ATTRIBUTE_TYPES)[number];
+
+  @IsOptional()
+  @IsBoolean()
+  required?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  variantDefining?: boolean;
 
   @IsOptional()
   @IsInt()

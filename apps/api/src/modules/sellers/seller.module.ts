@@ -21,6 +21,7 @@ import { MarketplaceCatalogController } from './marketplace-catalog.controller';
 import { MarketplaceCatalogService } from './marketplace-catalog.service';
 import { MarketplaceProductMediaController } from './marketplace-product-media.controller';
 import { MarketplaceProductMediaService } from './marketplace-product-media.service';
+import { ProductVerificationService } from './product-verification.service';
 
 @Module({
   imports: [AuditModule],
@@ -45,6 +46,7 @@ import { MarketplaceProductMediaService } from './marketplace-product-media.serv
     MarketplaceInventoryService,
     MarketplaceCatalogService,
     MarketplaceProductMediaService,
+    ProductVerificationService,
     FeatureGuard,
   ],
   exports: [SellerService],

@@ -27,7 +27,12 @@ describe('SellerService marketplace products', () => {
     ),
   };
   const audit = { record: jest.fn() };
-  const service = new SellerService(database as never, audit as never);
+  const verification = { requireReverification: jest.fn() };
+  const service = new SellerService(
+    database as never,
+    audit as never,
+    verification as never,
+  );
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -38,11 +43,18 @@ describe('SellerService marketplace products', () => {
     database.query.mockResolvedValue({ rows: [], rowCount: 0 });
     client.query.mockResolvedValue({ rows: [], rowCount: 0 });
     audit.record.mockResolvedValue(undefined);
+    verification.requireReverification.mockReset().mockResolvedValue(false);
   });
 
   it('creates a draft product using the authenticated user seller record and a configured category', async () => {
     client.query
-      .mockResolvedValueOnce({ rows: [{ id: 'owned-seller-id' }] })
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'owned-seller-id',
+          onboarding_status: 'APPROVED',
+          kyc_status: 'VERIFIED',
+        }],
+      })
       .mockResolvedValueOnce({ rows: [{ id: 'category-id' }] })
       .mockResolvedValueOnce({ rows: [{ valid: true }] })
       .mockResolvedValueOnce({
@@ -108,7 +120,9 @@ describe('SellerService marketplace products', () => {
 
   it('requires an existing seller record and an enabled database category', async () => {
     client.query
-      .mockResolvedValueOnce({ rows: [{ id: 'seller-id' }] })
+      .mockResolvedValueOnce({
+        rows: [{ id: 'seller-id', onboarding_status: 'APPROVED', kyc_status: 'VERIFIED' }],
+      })
       .mockResolvedValueOnce({ rows: [] });
 
     await expect(
@@ -130,7 +144,9 @@ describe('SellerService marketplace products', () => {
 
   it('rejects product creation when the configured category is disabled', async () => {
     client.query
-      .mockResolvedValueOnce({ rows: [{ id: 'seller-id' }] })
+      .mockResolvedValueOnce({
+        rows: [{ id: 'seller-id', onboarding_status: 'APPROVED', kyc_status: 'VERIFIED' }],
+      })
       .mockResolvedValueOnce({ rows: [] });
 
     await expect(
@@ -212,9 +228,8 @@ describe('SellerService marketplace products', () => {
     });
 
     expect(result.name).toBe('New name');
-    expect(String(client.query.mock.calls[0]?.[0])).toContain(
-      'seller.user_id = $1 AND product.id = $2',
-    );
+    expect(String(client.query.mock.calls[0]?.[0])).toContain('seller.user_id = $1');
+    expect(String(client.query.mock.calls[0]?.[0])).toContain('product.id = $2');
     expect(String(client.query.mock.calls[3]?.[0])).not.toMatch(
       /status\\s*=|enabled\\s*=|seller_id\\s*=/i,
     );
@@ -222,6 +237,58 @@ describe('SellerService marketplace products', () => {
       expect.objectContaining({
         action: 'MARKETPLACE_PRODUCT_UPDATED',
         resourceId: 'product-id',
+      }),
+      client,
+    );
+  });
+
+  it('sends an approved product back for verification after a material edit', async () => {
+    verification.requireReverification.mockResolvedValueOnce(true);
+    client.query
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'product-id',
+          seller_id: 'seller-id',
+          category_id: 'category-id',
+          name: 'Approved name',
+          description: 'Approved description',
+          image_url: null,
+          price_minor: '1000',
+          currency: 'USD',
+          status: 'LIVE',
+          enabled: true,
+          has_variants: false,
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'product-id',
+          seller_id: 'seller-id',
+          category_id: 'category-id',
+          name: 'Updated name',
+          description: 'Approved description',
+          image_url: null,
+          price_minor: '1000',
+          currency: 'USD',
+          status: 'LIVE',
+          enabled: true,
+        }],
+      });
+
+    await expect(
+      service.updateSellerProduct('user-id', 'product-id', { name: 'Updated name' }),
+    ).resolves.toMatchObject({
+      status: 'SUBMITTED',
+      enabled: false,
+    });
+    expect(verification.requireReverification).toHaveBeenCalledWith(
+      client,
+      'product-id',
+    );
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'MARKETPLACE_PRODUCT_UPDATED',
+        afterData: expect.objectContaining({ status: 'SUBMITTED' }),
       }),
       client,
     );
@@ -401,7 +468,9 @@ describe('SellerService marketplace products', () => {
     expect(database.withTransaction).not.toHaveBeenCalled();
 
     client.query
-      .mockResolvedValueOnce({ rows: [{ id: 'seller-id' }] })
+      .mockResolvedValueOnce({
+        rows: [{ id: 'seller-id', onboarding_status: 'APPROVED', kyc_status: 'VERIFIED' }],
+      })
       .mockResolvedValueOnce({ rows: [{ id: 'category-id' }] })
       .mockResolvedValueOnce({ rows: [{ valid: false }] });
     await expect(
@@ -531,5 +600,24 @@ describe('SellerService marketplace products', () => {
       'CHECK ((price_minor IS NULL) = (currency IS NULL))',
     );
     expect(runner).toContain("'0030_marketplace_simple_product_pricing.sql'");
+  });
+
+  it('registers the verification migration and quarantines unverified legacy listings', () => {
+    const migrationPath = resolve(
+      __dirname,
+      '../../../database/migrations/0061_marketplace_product_verification.sql',
+    );
+    const migration = readFileSync(migrationPath, 'utf8');
+    const runner = readFileSync(
+      resolve(__dirname, '../scripts/migrate.mjs'),
+      'utf8',
+    );
+
+    expect(migration).toContain('ADD COLUMN review_note text');
+    expect(migration).toContain('ADD COLUMN reviewed_by uuid');
+    expect(migration).toContain("WHERE status IN ('APPROVED', 'LIVE')");
+    expect(migration).toContain("status = 'SUBMITTED'");
+    expect(migration).toContain('enabled = false');
+    expect(runner).toContain("'0061_marketplace_product_verification.sql'");
   });
 });

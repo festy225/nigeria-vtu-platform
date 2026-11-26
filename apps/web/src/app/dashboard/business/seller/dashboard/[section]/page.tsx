@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { api, type SellerProduct, type SellerProductMedia } from '@/lib/api';
+import { api, type SellerKycDetails, type SellerKycDocument, type SellerKycVerification, type SellerProduct, type SellerProductMedia } from '@/lib/api';
 import { useSellerWorkspace } from '../SellerWorkspace';
 import SellerMembershipGate from '../../../SellerMembershipGate';
 import { useAuth } from '@/components/providers/auth-provider';
+import { filterSellerProducts } from '@/lib/seller-products';
 
 const pages: Record<string, { title: string; description: string }> = {
   customers: {
@@ -41,6 +42,7 @@ const pages: Record<string, { title: string; description: string }> = {
 export default function SellerSectionPage({ params }: { params: { section: string } }) {
   const section = params.section;
   if (section === 'inventory') return <InventoryPage />;
+  if (section === 'products') return <InventoryPage title="Products" />;
   if (section === 'verification') return <VerificationPage />;
   if (section === 'information') return <BusinessInformationPage />;
   if (section === 'wholesaler') return <WholesalerUpgradePage />;
@@ -114,11 +116,14 @@ function DistributorUpgradePage() {
   return <SellerMembershipGate programCode="DISTRIBUTOR" onVerified={refreshUser} />;
 }
 
-function InventoryPage() {
+function InventoryPage({ title = 'Inventory' }: { title?: string }) {
   const { application } = useSellerWorkspace();
   const [products, setProducts] = useState<SellerProduct[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [status, setStatus] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -135,20 +140,81 @@ function InventoryPage() {
     return () => { active = false; };
   }, []);
 
+  const filteredProducts = useMemo(
+    () => filterSellerProducts(products, { query, categoryId, status }),
+    [products, query, categoryId, status],
+  );
+  const categories = Array.from(
+    new Map(
+      products.map((product) => [
+        product.category_id,
+        product.category_name ?? product.category_id,
+      ]),
+    ),
+  );
+  const statuses = Array.from(new Set(products.map((product) => product.status))).sort();
+
   return (
     <div className="space-y-6">
-      <PageHeading eyebrow={application?.store_name ?? 'Store inventory'} title="Inventory" description="Products submitted under your seller account, including their moderation and media status." />
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <PageHeading eyebrow={application?.store_name ?? 'Store inventory'} title={title} description="Manage products submitted under your seller account, including pricing, stock, media, and publication status." />
+        <Link
+          href="/dashboard/business/seller/dashboard/products/new"
+          className="rounded-md bg-[#08205B] px-4 py-2.5 text-sm font-semibold text-white"
+        >
+          Add New Product
+        </Link>
+      </div>
       {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</div>}
       {loading ? (
         <div className="animate-pulse rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-500" role="status">Loading products...</div>
       ) : error ? null : products.length === 0 ? (
         <div className="rounded-lg border border-slate-200 bg-white p-8 text-center">
           <h2 className="text-lg font-semibold text-[#08205B]">No products yet</h2>
-          <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-slate-600">Products will appear here once they are submitted through CHIMZO product management. Product creation is not currently available through the seller web API.</p>
+          <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-slate-600">Create a draft product, add configured attributes or variants, then submit it for review.</p>
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {products.map((product) => (
+        <>
+          <section className="grid gap-3 rounded-lg border border-slate-200 bg-white p-4 md:grid-cols-[minmax(12rem,1fr)_12rem_12rem]">
+            <label className="text-xs font-semibold text-slate-600">
+              Search products
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Name, description, or category"
+                className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal text-slate-800"
+              />
+            </label>
+            <label className="text-xs font-semibold text-slate-600">
+              Category
+              <select value={categoryId} onChange={(event) => setCategoryId(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-800">
+                <option value="">All categories</option>
+                {categories.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+            <label className="text-xs font-semibold text-slate-600">
+              Publication status
+              <select value={status} onChange={(event) => setStatus(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal text-slate-800">
+                <option value="">All statuses</option>
+                {statuses.map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}
+              </select>
+            </label>
+          </section>
+          <p className="text-xs text-slate-500" aria-live="polite">
+            Showing {filteredProducts.length} of {products.length} products
+          </p>
+          {filteredProducts.length === 0 ? (
+            <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
+              No products match these filters.
+            </div>
+          ) : <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {filteredProducts.map((product) => {
+            const onHand = product.on_hand_quantity == null
+              ? null
+              : Number(product.on_hand_quantity);
+            const reserved = Number(product.reserved_quantity ?? 0);
+            return (
             <article key={product.id} className="overflow-hidden rounded-lg border border-slate-200 bg-white">
               {product.image_url ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -157,19 +223,45 @@ function InventoryPage() {
               <div className="p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h2 className="font-semibold text-[#08205B]">{product.name}</h2>
-                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${product.status.toUpperCase() === 'APPROVED' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>{product.status.replaceAll('_', ' ')}</span>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${['APPROVED', 'LIVE'].includes(product.status) ? 'bg-emerald-50 text-emerald-700' : product.status === 'REJECTED' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-800'}`}>{sellerProductStatus(product.status)}</span>
                 </div>
+                <p className="mt-1 text-xs text-slate-500">{product.category_name ?? 'Category unavailable'}</p>
                 <p className="mt-2 line-clamp-3 text-sm text-slate-600">{product.description}</p>
-                <p className="mt-3 font-semibold text-[#08205B]">{product.price_minor !== null && product.currency ? formatMoney(Number(product.price_minor), product.currency) : 'Price not set'}</p>
-                <p className="mt-1 text-xs text-slate-500">{product.enabled ? 'Listing enabled' : 'Listing not enabled'}</p>
+                {product.status === 'REJECTED' && product.review_note && (
+                  <p className="mt-2 rounded-md bg-rose-50 p-2 text-xs text-rose-800"><strong>Correction required:</strong> {product.review_note}</p>
+                )}
+                <p className="mt-3 font-semibold text-[#08205B]">{productPriceLabel(product)}</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {onHand === null
+                    ? 'Stock not configured'
+                    : `${onHand} on hand · ${Math.max(0, onHand - reserved)} available`}
+                  {product.variant_count ? ` · ${product.variant_count} variants` : ''}
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                  <span className={`text-xs font-semibold ${product.enabled ? 'text-emerald-700' : 'text-slate-500'}`}>
+                    {product.enabled ? 'Published' : product.status === 'DRAFT' ? 'Draft' : 'Not published'}
+                  </span>
+                  <Link href={`/dashboard/business/seller/dashboard/products/${encodeURIComponent(product.id)}`} className="text-sm font-semibold text-[#2F80ED] hover:underline">
+                    {product.status === 'REJECTED' ? 'Correct and resubmit' : 'Edit product'}
+                  </Link>
+                </div>
                 <ProductMediaPanel product={product} />
               </div>
             </article>
-          ))}
-        </div>
+          );})}
+          </div>}
+        </>
       )}
     </div>
   );
+}
+
+function sellerProductStatus(status: string) {
+  if (status === 'DRAFT') return 'Draft';
+  if (status === 'SUBMITTED' || status === 'UNDER_REVIEW') return 'Pending verification';
+  if (status === 'APPROVED' || status === 'LIVE') return 'Verified';
+  if (status === 'REJECTED') return 'Rejected';
+  return status.replaceAll('_', ' ');
 }
 
 function ProductMediaPanel({ product }: { product: SellerProduct }) {
@@ -265,6 +357,10 @@ function ProductMediaPanel({ product }: { product: SellerProduct }) {
         <div className="mt-3 space-y-2">
           {media.map((item) => (
             <div key={item.id} className="flex items-center justify-between gap-3 rounded-md border border-slate-200 px-3 py-2">
+              {item.mediaType === 'IMAGE' && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={item.url} alt={`${product.name} product image`} className="h-12 w-12 rounded object-cover" loading="lazy" />
+              )}
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-700">{item.mediaType === 'VIDEO' ? 'Video' : 'Image'}</p>
                 <p className="text-xs text-slate-500">{item.mimeType} · {formatFileSize(item.fileSize)}</p>
@@ -289,27 +385,78 @@ function formatFileSize(value: number | string) {
 
 function VerificationPage() {
   const { application } = useSellerWorkspace();
+  const [verification, setVerification] = useState<SellerKycVerification | null>(null);
+  const [documents, setDocuments] = useState<SellerKycDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([api.getSellerKycStatus(), api.getSellerKycDocuments()]).then(
+      ([current, submitted]) => {
+        if (active) {
+          setVerification(current);
+          setDocuments(submitted);
+        }
+      },
+      (reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : 'Unable to load KYC status.');
+      },
+    ).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
   return (
     <div className="space-y-6">
       <PageHeading eyebrow="Seller verification" title="Verification" description="Current onboarding and KYC decisions associated with your seller application." />
+      {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</p>}
       <section className="rounded-lg border border-slate-200 bg-white p-6">
         <dl className="grid gap-5 sm:grid-cols-2">
           <StatusField label="Seller application" value={application?.onboarding_status} />
-          <StatusField label="Identity verification" value={application?.kyc_status} />
+          <StatusField label="Identity verification" value={verification?.status ?? application?.kyc_status} />
           <StatusField label="Risk status" value={application?.risk_status} />
           <StatusField label="Last reviewed" value={application?.reviewed_at ? new Date(application.reviewed_at).toLocaleDateString('en-NG') : 'Not reviewed'} />
         </dl>
+        {verification?.reviewerNote && <p className="mt-5 rounded-md bg-amber-50 p-3 text-sm text-amber-900">{verification.reviewerNote}</p>}
       </section>
-      <Link href="/dashboard/business/seller" className="inline-flex rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-[#08205B]">Open seller application</Link>
+      <section className="rounded-lg border border-slate-200 bg-white p-6">
+        <h2 className="font-semibold text-[#08205B]">Submitted KYC documents</h2>
+        {loading ? <p role="status" className="mt-3 text-sm text-slate-500">Loading document status...</p> : documents.length ? (
+          <ul className="mt-3 divide-y divide-slate-100">{documents.map((document) => <li key={document.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm"><span>{document.document_type.replaceAll('_', ' ')} · {document.original_filename}</span><span className="font-semibold">{document.verification_status.replaceAll('_', ' ')}</span></li>)}</ul>
+        ) : <p className="mt-3 text-sm text-slate-500">No KYC documents are listed.</p>}
+      </section>
+      <Link href="/dashboard/business/seller/kyc" className="inline-flex rounded-md bg-[#08205B] px-4 py-2.5 text-sm font-semibold text-white">Open KYC onboarding</Link>
     </div>
   );
 }
 
 function BusinessInformationPage() {
   const { application } = useSellerWorkspace();
+  const [details, setDetails] = useState<SellerKycDetails | null>(null);
+  const [documents, setDocuments] = useState<SellerKycDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([api.getSellerKycDetails(), api.getSellerKycDocuments()]).then(
+      ([current, submitted]) => {
+        if (active) {
+          setDetails(current);
+          setDocuments(submitted);
+        }
+      },
+      (reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : 'Unable to load KYC information.');
+      },
+    ).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
   return (
     <div className="space-y-6">
       <PageHeading eyebrow="Seller profile" title="KYC / Business Information" description="Business and store details currently on your seller application." />
+      {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</p>}
       <section className="rounded-lg border border-slate-200 bg-white p-6">
         <dl className="grid gap-5 sm:grid-cols-2">
           <StatusField label="Business name" value={application?.business_name} />
@@ -318,9 +465,20 @@ function BusinessInformationPage() {
           <StatusField label="Seller type" value={application?.seller_type.replaceAll('_', ' ')} />
           <StatusField label="Business verification" value={application?.kyc_status} />
           <StatusField label="Application status" value={application?.onboarding_status.replaceAll('_', ' ')} />
+          <StatusField label="Legal name" value={details?.legal_name} />
+          <StatusField label="Identity document type" value={details?.identity_document_type} />
+          <StatusField label="Residential address" value={details?.address_line} />
+          <StatusField label="City" value={details?.city} />
+          <StatusField label="State / province" value={details?.state_province} />
+          <StatusField label="Postal code" value={details?.postal_code} />
+          <StatusField label="Country code" value={details?.country_code} />
         </dl>
       </section>
-      <Link href="/dashboard/business/seller" className="inline-flex rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-[#08205B]">Manage seller application</Link>
+      <section className="rounded-lg border border-slate-200 bg-white p-6">
+        <h2 className="font-semibold text-[#08205B]">KYC documents</h2>
+        {loading ? <p role="status" className="mt-3 text-sm text-slate-500">Loading submitted documents...</p> : documents.length ? <ul className="mt-3 space-y-2">{documents.map((document) => <li key={document.id} className="text-sm text-slate-700">{document.document_type.replaceAll('_', ' ')} — {document.verification_status.replaceAll('_', ' ')}</li>)}</ul> : <p className="mt-3 text-sm text-slate-500">No KYC documents have been uploaded.</p>}
+      </section>
+      <Link href="/dashboard/business/seller/kyc" className="inline-flex rounded-md bg-[#08205B] px-4 py-2.5 text-sm font-semibold text-white">Manage KYC and business information</Link>
     </div>
   );
 }
@@ -363,4 +521,19 @@ function formatMoney(amountMinor: number, currency: string) {
   } catch {
     return `${currency} ${(amountMinor / 100).toFixed(2)}`;
   }
+}
+
+function productPriceLabel(product: SellerProduct) {
+  if (product.price_minor !== null && product.price_minor !== undefined && product.currency) {
+    return formatMoney(Number(product.price_minor), product.currency);
+  }
+  const ranges = product.variant_price_ranges ?? [];
+  if (!ranges.length) return product.variant_count ? 'No enabled variant price' : 'Price not set';
+  return ranges.map((range) => {
+    const minimum = Number(range.minPriceMinor);
+    const maximum = Number(range.maxPriceMinor);
+    return minimum === maximum
+      ? formatMoney(minimum, range.currency)
+      : `${formatMoney(minimum, range.currency)} – ${formatMoney(maximum, range.currency)}`;
+  }).join(' · ');
 }
