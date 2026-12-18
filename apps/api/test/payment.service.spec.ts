@@ -88,7 +88,9 @@ const marketplaceCartService = {
     // Reset stateful query/provider mocks to prevent cross-test leakage.
     client.query.mockReset();
     db.query.mockReset();
+    provider.initializePayment.mockReset();
     provider.lookupPayment.mockReset();
+    providers.getProviderRegistration.mockReset();
     provider.verifyWebhook.mockReset();
     provider.parseWebhook.mockReset();
 
@@ -168,6 +170,19 @@ const marketplaceCartService = {
         }],
       })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          seller_count: '1',
+          selection_count: '1',
+          distinct_selection_seller_count: '1',
+          matching_selection_count: '1',
+          selected_delivery_fee_minor: '0',
+          stored_delivery_fee_minor: '0',
+          subtotal_minor: '2750',
+          total_minor: '2750',
+          invalid_selection_currency_count: '0',
+        }],
+      })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
@@ -179,6 +194,19 @@ const marketplaceCartService = {
         }],
       })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          seller_count: '1',
+          selection_count: '1',
+          distinct_selection_seller_count: '1',
+          matching_selection_count: '1',
+          selected_delivery_fee_minor: '0',
+          stored_delivery_fee_minor: '0',
+          subtotal_minor: '2750',
+          total_minor: '2750',
+          invalid_selection_currency_count: '0',
+        }],
+      })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
@@ -254,6 +282,19 @@ const marketplaceCartService = {
         }],
       })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          seller_count: '1',
+          selection_count: '1',
+          distinct_selection_seller_count: '1',
+          matching_selection_count: '1',
+          selected_delivery_fee_minor: '0',
+          stored_delivery_fee_minor: '0',
+          subtotal_minor: '2750',
+          total_minor: '2750',
+          invalid_selection_currency_count: '0',
+        }],
+      })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
@@ -265,6 +306,19 @@ const marketplaceCartService = {
         }],
       })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          seller_count: '1',
+          selection_count: '1',
+          distinct_selection_seller_count: '1',
+          matching_selection_count: '1',
+          selected_delivery_fee_minor: '0',
+          stored_delivery_fee_minor: '0',
+          subtotal_minor: '2750',
+          total_minor: '2750',
+          invalid_selection_currency_count: '0',
+        }],
+      })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
@@ -403,6 +457,19 @@ const marketplaceCartService = {
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
+          seller_count: '1',
+          selection_count: '1',
+          distinct_selection_seller_count: '1',
+          matching_selection_count: '1',
+          selected_delivery_fee_minor: '0',
+          stored_delivery_fee_minor: '0',
+          subtotal_minor: '2750',
+          total_minor: '2750',
+          invalid_selection_currency_count: '0',
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
           payment_id: 'payment-id',
           payment_reference: 'PAY-reference',
           payment_user_id: 'user-id',
@@ -429,6 +496,122 @@ const marketplaceCartService = {
     expect(provider.initializePayment).not.toHaveBeenCalled();
   });
 
+  it('resets a failed or cancelled marketplace payment for a single reinitialization', async () => {
+    client.query
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'marketplace-order-id',
+          customer_id: 'user-id',
+          status: 'PENDING_PAYMENT',
+          total_minor: '4000000',
+          currency: 'NGN',
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          seller_count: '1',
+          selection_count: '1',
+          distinct_selection_seller_count: '1',
+          matching_selection_count: '1',
+          selected_delivery_fee_minor: '0',
+          stored_delivery_fee_minor: '0',
+          subtotal_minor: '4000000',
+          total_minor: '4000000',
+          invalid_selection_currency_count: '0',
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          payment_id: 'payment-id',
+          payment_reference: 'PAY-reference',
+          payment_user_id: 'user-id',
+          payment_amount_minor: '4000000',
+          payment_currency: 'NGN',
+          payment_state: 'FAILED',
+          payment_purpose: 'MARKETPLACE_ORDER',
+          payment_provider_configuration_id: 'provider-configuration-id',
+          payment_provider_name: provider.name,
+          payment_provider_reference: 'old-provider-reference',
+          payment_provider_status: 'FAILED',
+          payment_provider_checkout_url: null,
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'marketplace-order-id',
+          customer_id: 'user-id',
+          status: 'PENDING_PAYMENT',
+          total_minor: '4000000',
+          currency: 'NGN',
+        }],
+      })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          seller_count: '1',
+          selection_count: '1',
+          distinct_selection_seller_count: '1',
+          matching_selection_count: '1',
+          selected_delivery_fee_minor: '0',
+          stored_delivery_fee_minor: '0',
+          subtotal_minor: '4000000',
+          total_minor: '4000000',
+          invalid_selection_currency_count: '0',
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          payment_id: 'payment-id',
+          payment_reference: 'PAY-reference',
+          payment_user_id: 'user-id',
+          payment_amount_minor: '4000000',
+          payment_currency: 'NGN',
+          payment_state: 'FAILED',
+          payment_purpose: 'MARKETPLACE_ORDER',
+          payment_provider_configuration_id: 'provider-configuration-id',
+          payment_provider_name: provider.name,
+          payment_provider_reference: 'old-provider-reference',
+          payment_provider_status: 'FAILED',
+          payment_provider_checkout_url: null,
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          payment_id: 'payment-id',
+          payment_reference: 'PAY-reference',
+          payment_user_id: 'user-id',
+          payment_amount_minor: '4000000',
+          payment_currency: 'NGN',
+          payment_state: 'PENDING',
+          payment_purpose: 'MARKETPLACE_ORDER',
+          payment_provider_configuration_id: 'provider-configuration-id',
+          payment_provider_name: null,
+          payment_provider_reference: null,
+          payment_provider_status: 'INITIALIZING',
+          payment_provider_checkout_url: null,
+        }],
+      });
+
+    db.query.mockResolvedValueOnce({ rows: [{ id: 'payment-id' }] });
+
+    const result = await service.createMarketplacePaymentIntent(
+      'user-id',
+      'user@example.test',
+      { orderId: 'marketplace-order-id' },
+    );
+
+    expect(result.checkout).toEqual({
+      url: 'https://provider.invalid/checkout',
+    });
+    expect(provider.initializePayment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amountMinor: 4000000,
+        currency: 'NGN',
+      }),
+    );
+  });
+
   it('does not replace an existing payment that is initializing or terminal', async () => {
     client.query
       .mockResolvedValueOnce({
@@ -441,6 +624,19 @@ const marketplaceCartService = {
         }],
       })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          seller_count: '1',
+          selection_count: '1',
+          distinct_selection_seller_count: '1',
+          matching_selection_count: '1',
+          selected_delivery_fee_minor: '0',
+          stored_delivery_fee_minor: '0',
+          subtotal_minor: '2750',
+          total_minor: '2750',
+          invalid_selection_currency_count: '0',
+        }],
+      })
       .mockResolvedValueOnce({
         rows: [{
           payment_id: 'payment-id',
@@ -479,7 +675,20 @@ const marketplaceCartService = {
           currency: 'NGN',
         }],
       })
-      .mockResolvedValueOnce({ rows: [] });
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({
+        rows: [{
+          seller_count: '1',
+          selection_count: '1',
+          distinct_selection_seller_count: '1',
+          matching_selection_count: '1',
+          selected_delivery_fee_minor: '0',
+          stored_delivery_fee_minor: '0',
+          subtotal_minor: '2750',
+          total_minor: '2750',
+          invalid_selection_currency_count: '0',
+        }],
+      });
     providers.getProviderRegistration.mockRejectedValueOnce(
       new ServiceUnavailableException(),
     );
@@ -492,7 +701,7 @@ const marketplaceCartService = {
       ),
     ).rejects.toThrow(ServiceUnavailableException);
 
-    expect(client.query).toHaveBeenCalledTimes(3);
+    expect(client.query).toHaveBeenCalledTimes(4);
     expect(provider.initializePayment).not.toHaveBeenCalled();
   });
 
@@ -1088,9 +1297,27 @@ const marketplaceCartService = {
       purpose === 'BUSINESS_MEMBERSHIP' ? validRequest.membershipProgramId : null,
     payment_provider_name: provider.name,
     payment_provider_reference: 'provider-ref',
+    marketplace_order_id:
+      purpose === 'MARKETPLACE_ORDER' ? 'marketplace-order-id' : null,
     deposit_id: purpose === 'WALLET_FUNDING' ? 'deposit-id' : null,
   });
 
+  const webhookMarketplaceIdentity = (orderId: string | null = 'marketplace-order-id') => ({
+    payment_user_id: 'user-id',
+    payment_purpose: 'MARKETPLACE_ORDER',
+    marketplace_order_id: orderId,
+  });
+
+  const webhookMarketplaceOrder = (
+    totalMinor = '12000',
+    currency = 'USD',
+  ) => ({
+    id: 'marketplace-order-id',
+    customer_id: 'user-id',
+    status: 'PENDING_PAYMENT',
+    total_minor: totalMinor,
+    currency,
+  });
   const configureWebhook = (status: 'SUCCESS' | 'FAILED' | 'UNKNOWN') => {
     provider.verifyWebhook.mockResolvedValue({ valid: true, rawPayload: {} });
     provider.parseWebhook.mockReturnValue({
@@ -1116,6 +1343,7 @@ const marketplaceCartService = {
     configureWebhook('SUCCESS');
     client.query
       .mockResolvedValueOnce({ rows: [webhookPayment()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{ validity_duration: 3, validity_unit: 'MONTH' }],
@@ -1126,24 +1354,24 @@ const marketplaceCartService = {
 
     expect(result).toMatchObject({ status: 'SUCCESSFUL', alreadyProcessed: false });
     const queryCalls = client.query.mock.calls as QueryCall[];
-    expect(String(queryCalls[1]?.[0])).toContain("state='SUCCESSFUL'");
-    expect(String(queryCalls[3]?.[0])).toContain(
+    expect(String(queryCalls[2]?.[0])).toContain("state='SUCCESSFUL'");
+    expect(String(queryCalls[4]?.[0])).toContain(
       'INSERT INTO business_membership_entitlements',
     );
-    expect(String(queryCalls[2]?.[0])).toContain('SELECT validity_duration, validity_unit');
-    expect(String(queryCalls[2]?.[0])).not.toMatch(/monthly_price_minor|annual_price_minor/);
-    expect(String(queryCalls[3]?.[0])).toContain("'ACTIVE'");
-    expect(String(queryCalls[3]?.[0])).toContain(
+    expect(String(queryCalls[3]?.[0])).toContain('SELECT validity_duration, validity_unit');
+    expect(String(queryCalls[3]?.[0])).not.toMatch(/monthly_price_minor|annual_price_minor/);
+    expect(String(queryCalls[4]?.[0])).toContain("'ACTIVE'");
+    expect(String(queryCalls[4]?.[0])).toContain(
       'make_interval(months => $4::integer)',
     );
-    expect(queryCalls[3]?.[1]).toEqual([
+    expect(queryCalls[4]?.[1]).toEqual([
       'user-id',
       validRequest.membershipProgramId,
       'payment-id',
       3,
       'MONTH',
     ]);
-    expect(String(queryCalls[3]?.[0])).not.toMatch(
+    expect(String(queryCalls[4]?.[0])).not.toMatch(
       /amount_minor|currency|provider/i,
     );
     expect(walletService.creditWithClient).not.toHaveBeenCalled();
@@ -1152,6 +1380,7 @@ const marketplaceCartService = {
   it('does not duplicate or extend an entitlement for a repeated successful webhook', async () => {
     configureWebhook('SUCCESS');
     client.query
+      .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
@@ -1162,6 +1391,7 @@ const marketplaceCartService = {
     await service.completeFromWebhook(webhookPayload());
 
     client.query
+      .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [webhookPayment('SUCCESSFUL')] })
       .mockResolvedValueOnce({
         rows: [{ validity_duration: 1, validity_unit: 'DAY' }],
@@ -1193,12 +1423,13 @@ const marketplaceCartService = {
     configureWebhook('FAILED');
     client.query
       .mockResolvedValueOnce({ rows: [webhookPayment()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [] });
 
     const result = await service.completeFromWebhook(webhookPayload());
 
     expect(result?.status).toBe('FAILED');
-    expect(client.query).toHaveBeenCalledTimes(2);
+    expect(client.query).toHaveBeenCalledTimes(3);
     expect((client.query.mock.calls as QueryCall[]).some(([query]) =>
       String(query).includes('business_membership_entitlements'),
     )).toBe(false);
@@ -1211,16 +1442,16 @@ const marketplaceCartService = {
       valid: false,
       rawPayload: {},
     });
-    client.query.mockResolvedValueOnce({
-      rows: [webhookPayment()],
-    });
+    client.query
+      .mockResolvedValueOnce({ rows: [webhookPayment()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment()] });
 
     await expect(
       service.completeFromWebhook(webhookPayload()),
     ).rejects.toThrow(BadRequestException);
 
     expect(provider.parseWebhook).not.toHaveBeenCalled();
-    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.query).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -1245,15 +1476,15 @@ const marketplaceCartService = {
         rawPayload: { eventId: 'event-id' },
         ...eventOverrides,
       });
-      client.query.mockResolvedValueOnce({
-        rows: [webhookPayment()],
-      });
+      client.query
+        .mockResolvedValueOnce({ rows: [webhookPayment()] })
+        .mockResolvedValueOnce({ rows: [webhookPayment()] });
 
       await expect(
         service.completeFromWebhook(webhookPayload()),
       ).rejects.toThrow(expectedError);
 
-      expect(client.query).toHaveBeenCalledTimes(1);
+      expect(client.query).toHaveBeenCalledTimes(2);
       expect((client.query.mock.calls as QueryCall[]).some(([query]) =>
         String(query).includes('business_membership_entitlements'),
       )).toBe(false);
@@ -1264,15 +1495,15 @@ const marketplaceCartService = {
     'does not revive a terminal %s membership payment on a later success webhook',
     async (paymentState) => {
       configureWebhook('SUCCESS');
-      client.query.mockResolvedValueOnce({
-        rows: [webhookPayment(paymentState)],
-      });
+      client.query
+        .mockResolvedValueOnce({ rows: [webhookPayment(paymentState)] })
+        .mockResolvedValueOnce({ rows: [webhookPayment(paymentState)] });
 
       await expect(
         service.completeFromWebhook(webhookPayload()),
       ).rejects.toThrow(ConflictException);
 
-      expect(client.query).toHaveBeenCalledTimes(1);
+      expect(client.query).toHaveBeenCalledTimes(2);
       expect((client.query.mock.calls as QueryCall[]).some(([query]) =>
         String(query).includes('business_membership_entitlements'),
       )).toBe(false);
@@ -1740,20 +1971,12 @@ it('skips settlement if the payment has already changed before recovery locks it
     };
 
     client.query
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
       .mockResolvedValueOnce({ rows: [payment] })
-      .mockResolvedValueOnce({
-        rows: [{
-          id: 'marketplace-order-id',
-          customer_id: 'user-id',
-          status: 'PENDING_PAYMENT',
-          total_minor: '12000',
-          currency: 'USD',
-        }],
-      })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({
-        rows: [{ id: 'item-1' }, { id: 'item-2' }],
-      })
+      .mockResolvedValueOnce({ rows: [{ id: 'item-1' }, { id: 'item-2' }] })
       .mockResolvedValueOnce({ rows: [] });
 
     const result = await service.completeFromWebhook(webhookPayload());
@@ -1793,21 +2016,10 @@ it('skips settlement if the payment has already changed before recovery locks it
   it('refuses to settle a payment after its product has returned to verification', async () => {
     configureWebhook('SUCCESS');
     client.query
-      .mockResolvedValueOnce({
-        rows: [{
-          ...webhookPayment('PENDING', 'MARKETPLACE_ORDER'),
-          marketplace_order_id: 'marketplace-order-id',
-        }],
-      })
-      .mockResolvedValueOnce({
-        rows: [{
-          id: 'marketplace-order-id',
-          customer_id: 'user-id',
-          status: 'PENDING_PAYMENT',
-          total_minor: '12000',
-          currency: 'USD',
-        }],
-      })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment('PENDING', 'MARKETPLACE_ORDER')] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
       .mockResolvedValueOnce({ rows: [{ id: 'unverified-order-item' }] });
 
     await expect(
@@ -1821,14 +2033,10 @@ it('skips settlement if the payment has already changed before recovery locks it
   it('rejects a late successful webhook for a failed marketplace payment', async () => {
     configureWebhook('SUCCESS');
 
-    client.query.mockResolvedValueOnce({
-      rows: [
-        {
-          ...webhookPayment('FAILED', 'MARKETPLACE_ORDER'),
-          marketplace_order_id: 'marketplace-order-id',
-        },
-      ],
-    });
+    client.query
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment('FAILED', 'MARKETPLACE_ORDER')] });
 
     await expect(
       service.completeFromWebhook(webhookPayload()),
@@ -1837,7 +2045,7 @@ it('skips settlement if the payment has already changed before recovery locks it
     );
 
     // A late success must not process the cancelled order.
-    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.query).toHaveBeenCalledTimes(3);
 
     expect(
       marketplaceOrderService.consumeInventoryReservation,
@@ -1855,12 +2063,10 @@ it('skips settlement if the payment has already changed before recovery locks it
   it('does not settle inventory or finalize the cart for a repeated successful marketplace webhook', async () => {
     configureWebhook('SUCCESS');
 
-    client.query.mockResolvedValueOnce({
-      rows: [{
-        ...webhookPayment('SUCCESSFUL', 'MARKETPLACE_ORDER'),
-        marketplace_order_id: 'marketplace-order-id',
-      }],
-    });
+    client.query
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment('SUCCESSFUL', 'MARKETPLACE_ORDER')] });
 
     const result = await service.completeFromWebhook(webhookPayload());
 
@@ -1869,7 +2075,7 @@ it('skips settlement if the payment has already changed before recovery locks it
       paymentReference: 'PAY-membership',
       alreadyProcessed: true,
     });
-    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.query).toHaveBeenCalledTimes(3);
     expect(
       marketplaceOrderService.consumeInventoryReservation,
     ).not.toHaveBeenCalled();
@@ -1886,25 +2092,12 @@ it('skips settlement if the payment has already changed before recovery locks it
     configureWebhook('SUCCESS');
 
     client.query
-      .mockResolvedValueOnce({
-        rows: [{
-          ...webhookPayment('PENDING', 'MARKETPLACE_ORDER'),
-          marketplace_order_id: 'marketplace-order-id',
-        }],
-      })
-      .mockResolvedValueOnce({
-        rows: [{
-          id: 'marketplace-order-id',
-          customer_id: 'user-id',
-          status: 'PENDING_PAYMENT',
-          total_minor: '12000',
-          currency: 'USD',
-        }],
-      })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment('PENDING', 'MARKETPLACE_ORDER')] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
       .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({
-        rows: [{ id: 'item-1' }, { id: 'item-2' }],
-      });
+      .mockResolvedValueOnce({ rows: [{ id: 'item-1' }, { id: 'item-2' }] });
 
     marketplaceOrderService.consumeInventoryReservation
       .mockRejectedValueOnce(new ConflictException('Inventory reservation unavailable'));
@@ -1936,21 +2129,11 @@ it('skips settlement if the payment has already changed before recovery locks it
     configureWebhook('SUCCESS');
 
     client.query
-      .mockResolvedValueOnce({
-        rows: [{
-          ...webhookPayment('PENDING', 'MARKETPLACE_ORDER'),
-          marketplace_order_id: 'marketplace-order-id',
-        }],
-      })
-      .mockResolvedValueOnce({
-        rows: [{
-          id: 'marketplace-order-id',
-          customer_id: 'user-id',
-          status: 'PENDING_PAYMENT',
-          total_minor: '11999',
-          currency: 'USD',
-        }],
-      });
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment('PENDING', 'MARKETPLACE_ORDER')] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder('11999', 'USD')] })
+      .mockResolvedValueOnce({ rows: [] });
 
     await expect(
       service.completeFromWebhook(webhookPayload()),
@@ -1978,21 +2161,11 @@ it('skips settlement if the payment has already changed before recovery locks it
     configureWebhook('SUCCESS');
 
     client.query
-      .mockResolvedValueOnce({
-        rows: [{
-          ...webhookPayment('PENDING', 'MARKETPLACE_ORDER'),
-          marketplace_order_id: 'marketplace-order-id',
-        }],
-      })
-      .mockResolvedValueOnce({
-        rows: [{
-          id: 'marketplace-order-id',
-          customer_id: 'user-id',
-          status: 'PENDING_PAYMENT',
-          total_minor: '12000',
-          currency: 'USD',
-        }],
-      })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment('PENDING', 'MARKETPLACE_ORDER')] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] });
 
     await expect(
@@ -2017,11 +2190,12 @@ it('skips settlement if the payment has already changed before recovery locks it
     ).toBe(false);
   });
 
-  it('uses the pinned provider configuration and rejects marketplace payments without order linkage', async () => {
+  it('rejects a marketplace webhook when its linked order cannot be locked before provider verification', async () => {
     configureWebhook('SUCCESS');
-    client.query.mockResolvedValueOnce({
-      rows: [webhookPayment('PENDING', 'MARKETPLACE_ORDER')],
-    });
+
+    client.query
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [] });
 
     await expect(
       service.completeFromWebhook(
@@ -2029,31 +2203,23 @@ it('skips settlement if the payment has already changed before recovery locks it
       ),
     ).rejects.toThrow('Marketplace order not found');
 
-    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.query).toHaveBeenCalledTimes(2);
     expect(
       providers.getProviderRegistrationByConfigurationId,
-    ).toHaveBeenCalledWith('provider-configuration-id');
+    ).not.toHaveBeenCalled();
     expect(providers.getProvider).not.toHaveBeenCalled();
-    expect(providerSecretResolver.resolveAsync).toHaveBeenCalledWith(
-      'configured-secret-reference',
-    );
-expect(provider.verifyWebhook).toHaveBeenCalledWith(
-      expect.objectContaining({
-        providerConfiguration: {
-          id: 'provider-configuration-id',
-          config: { configuredValue: 'value' },
-          credentials: 'resolved-test-secret',
-        },
-      }),
-    );
+    expect(providerSecretResolver.resolveAsync).not.toHaveBeenCalled();
+    expect(provider.verifyWebhook).not.toHaveBeenCalled();
     expect(db.query).not.toHaveBeenCalled();
     expect(walletService.creditWithClient).not.toHaveBeenCalled();
   });
-
   it('rejects a marketplace callback when no provider configuration is pinned', async () => {
     const payment = webhookPayment('PENDING', 'MARKETPLACE_ORDER');
     payment.provider_configuration_id = null;
-    client.query.mockResolvedValueOnce({ rows: [payment] });
+    client.query
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
+      .mockResolvedValueOnce({ rows: [payment] });
 
     await expect(
       service.completeFromWebhook(webhookPayload()),
@@ -2085,9 +2251,12 @@ expect(provider.verifyWebhook).toHaveBeenCalledWith(
       rawPayload: {},
       ...eventOverrides,
     });
-    client.query.mockResolvedValueOnce({
-      rows: [webhookPayment('PENDING', 'MARKETPLACE_ORDER')],
-    });
+    client.query
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceIdentity()] })
+      .mockResolvedValueOnce({ rows: [webhookMarketplaceOrder()] })
+      .mockResolvedValueOnce({
+        rows: [webhookPayment('PENDING', 'MARKETPLACE_ORDER')],
+      });
 
     await expect(
       service.completeFromWebhook(webhookPayload()),
@@ -2096,12 +2265,13 @@ expect(provider.verifyWebhook).toHaveBeenCalledWith(
     expect(
       providers.getProviderRegistrationByConfigurationId,
     ).toHaveBeenCalledWith('provider-configuration-id');
-    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(client.query).toHaveBeenCalledTimes(3);
   });
 
   it('credits successful wallet funding without creating a membership entitlement', async () => {
     configureWebhook('SUCCESS');
     client.query
+      .mockResolvedValueOnce({ rows: [webhookPayment('PENDING', 'WALLET_FUNDING')] })
       .mockResolvedValueOnce({ rows: [webhookPayment('PENDING', 'WALLET_FUNDING')] })
       .mockResolvedValueOnce({
         rows: [{
@@ -2127,6 +2297,7 @@ expect(provider.verifyWebhook).toHaveBeenCalledWith(
   it('calculates expiration using the configured program validity period', async () => {
     configureWebhook('SUCCESS');
     client.query
+      .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
@@ -2156,6 +2327,7 @@ expect(provider.verifyWebhook).toHaveBeenCalledWith(
     configureWebhook('SUCCESS');
     client.query
       .mockResolvedValueOnce({ rows: [webhookPayment()] })
+      .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{ validity_duration: null, validity_unit: null }],
@@ -2183,6 +2355,7 @@ expect(provider.verifyWebhook).toHaveBeenCalledWith(
   it('rejects invalid program validity instead of inventing an expiry', async () => {
     configureWebhook('SUCCESS');
     client.query
+      .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [webhookPayment()] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({

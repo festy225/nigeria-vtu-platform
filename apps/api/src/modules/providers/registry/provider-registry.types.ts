@@ -24,6 +24,7 @@ export interface ProviderRecord {
   status: ProviderStatus;
   baseUrl: string | null;
   capabilities: Record<string, unknown>;
+  metadata: Record<string, unknown>;
   createdAt: Date;
   updatedAt: Date;
 }

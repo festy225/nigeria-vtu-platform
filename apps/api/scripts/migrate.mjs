@@ -96,7 +96,12 @@ const migrations = [
   '0062_marketplace_product_attribute_configuration.sql',
   '0063_marketplace_variant_configuration.sql',
   '0064_chimzo_fashion_attribute_configuration.sql',
-  '0065_chimzo_marketplace_category_expansion.sql'
+  '0065_chimzo_marketplace_category_expansion.sql',
+  '0066_logistics_quotation_lifecycle.sql',
+  '0067_logistics_quotation_order_integrity.sql',
+  '0068_logistics_checkout_and_management.sql',
+  '0069_customer_product_attribute_selections.sql',
+  '0070_product_attribute_customer_selection.sql'
 ];
 
 const migrationsDirectory = resolve(repoRoot, 'database/migrations');
@@ -126,7 +131,8 @@ try {
       continue;
   }
 
-    const sql = await readFile(join(migrationsDirectory, migration), 'utf8');
+    const sql = (await readFile(join(migrationsDirectory, migration), 'utf8'))
+      .replace(/^\uFEFF/, '');
     console.log(`Applying ${migration}`);
     await client.query('BEGIN');
     try {

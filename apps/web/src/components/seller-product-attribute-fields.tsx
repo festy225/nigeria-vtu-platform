@@ -41,70 +41,122 @@ export function SellerProductAttributeFields({
               {attribute.name}
               {attribute.required && <span className="ml-1 text-rose-700">*</span>}
             </legend>
-            <p className="mb-2 text-xs text-slate-500">
+
+            <p className="mb-3 text-xs text-slate-500">
               {typeLabel}
               {attribute.description ? ` · ${attribute.description}` : ''}
               {attribute.required ? ' · required before submission' : ''}
             </p>
+
             {attribute.attribute_type === 'SELECT' ? (
-              <select
-                id={fieldId}
-                value={selected[0] ?? ''}
-                required={enforceRequired && attribute.required}
-                disabled={fieldDisabled}
-                onChange={(event) => onChange(attribute.id, event.target.value ? [event.target.value] : [], '')}
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100"
-              >
-                <option value="">Select {attribute.name.toLowerCase()}</option>
-                {attribute.values.map((option) => (
-                  <option key={option.id} value={option.id}>{option.value}</option>
-                ))}
-              </select>
-            ) : attribute.attribute_type === 'MULTI_SELECT' ? (
-              <div className="flex flex-wrap gap-x-4 gap-y-2">
-                {attribute.values.length ? attribute.values.map((option) => (
-                  <label key={option.id} className="inline-flex items-center gap-2 text-sm text-slate-600">
-                    <input
-                      type="checkbox"
+              <div className="flex flex-wrap gap-2">
+                {attribute.values.length ? attribute.values.map((option) => {
+                  const isSelected = selected[0] === option.id;
+
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
                       disabled={fieldDisabled}
-                      checked={selected.includes(option.id)}
-                      onChange={(event) => {
-                        const next = event.target.checked
-                          ? Array.from(new Set([...selected, option.id]))
-                          : selected.filter((id) => id !== option.id);
+                      aria-pressed={isSelected}
+                      onClick={() => onChange(
+                        attribute.id,
+                        isSelected ? [] : [option.id],
+                        '',
+                      )}
+                      className={`rounded-md border px-3 py-2 text-sm font-medium transition ${
+                        isSelected
+                          ? 'border-blue-700 bg-blue-50 text-blue-800 ring-1 ring-blue-700'
+                          : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:bg-blue-50'
+                      } disabled:cursor-not-allowed disabled:opacity-50`}
+                    >
+                      {option.value}
+                    </button>
+                  );
+                }) : (
+                  <p className="text-sm text-slate-500">No active values are configured.</p>
+                )}
+              </div>
+            ) : attribute.attribute_type === 'MULTI_SELECT' ? (
+              <div className="flex flex-wrap gap-2">
+                {attribute.values.length ? attribute.values.map((option) => {
+                  const isSelected = selected.includes(option.id);
+
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      disabled={fieldDisabled}
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        const next = isSelected
+                          ? selected.filter((id) => id !== option.id)
+                          : Array.from(new Set([...selected, option.id]));
+
                         onChange(attribute.id, next, '');
                       }}
-                    />
-                    {option.value}
-                  </label>
-                )) : <p className="text-sm text-slate-500">No active values are configured.</p>}
+                      className={`inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium transition ${
+                        isSelected
+                          ? 'border-blue-700 bg-blue-50 text-blue-800 ring-1 ring-blue-700'
+                          : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:bg-blue-50'
+                      } disabled:cursor-not-allowed disabled:opacity-50`}
+                    >
+                      <span
+                        className={`flex h-4 w-4 items-center justify-center rounded border text-xs ${
+                          isSelected
+                            ? 'border-blue-700 bg-blue-700 text-white'
+                            : 'border-slate-400 bg-white'
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {isSelected ? '✓' : ''}
+                      </span>
+                      {option.value}
+                    </button>
+                  );
+                }) : (
+                  <p className="text-sm text-slate-500">No active values are configured.</p>
+                )}
               </div>
             ) : attribute.attribute_type === 'BOOLEAN' ? (
-              <select
-                id={fieldId}
-                value={value}
-                required={enforceRequired && attribute.required}
-                disabled={fieldDisabled}
-                onChange={(event) => onChange(attribute.id, [], event.target.value)}
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100"
-              >
-                <option value="">Choose yes or no</option>
+              <div className="flex flex-wrap gap-2">
                 {(attribute.values.length
                   ? attribute.values
                   : [
                     { id: 'true', value: 'true' },
                     { id: 'false', value: 'false' },
                   ]
-                ).map((option) => (
-                  <option key={option.id} value={option.value}>
-                    {option.value.toLowerCase() === 'true'
-                      ? 'Yes'
-                      : option.value.toLowerCase() === 'false'
-                        ? 'No'
-                        : option.value}
-                  </option>
-                ))}
-              </select>
+                ).map((option) => {
+                  const optionValue = option.value.toLowerCase();
+                  const displayValue = optionValue === 'true'
+                    ? 'Yes'
+                    : optionValue === 'false'
+                      ? 'No'
+                      : option.value;
+                  const isSelected = value === option.value;
+
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      disabled={fieldDisabled}
+                      aria-pressed={isSelected}
+                      onClick={() => onChange(
+                        attribute.id,
+                        [],
+                        isSelected ? '' : option.value,
+                      )}
+                      className={`rounded-md border px-4 py-2 text-sm font-medium transition ${
+                        isSelected
+                          ? 'border-blue-700 bg-blue-50 text-blue-800 ring-1 ring-blue-700'
+                          : 'border-slate-300 bg-white text-slate-700 hover:border-blue-500 hover:bg-blue-50'
+                      } disabled:cursor-not-allowed disabled:opacity-50`}
+                    >
+                      {displayValue}
+                    </button>
+                  );
+                })}
+              </div>
             ) : (
               <>
                 <input

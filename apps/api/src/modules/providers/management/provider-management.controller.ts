@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   NotFoundException,
   BadRequestException,
   Put,
@@ -18,12 +19,18 @@ import type { Request } from 'express';
 import { ProviderRegistryService } from '../registry/provider-registry.service';
 import { AuditService } from '../../audit/audit.service';
 import { ProviderSecretResolver } from '../security/provider-secret-resolver.service';
+import { LogisticsProviderAdapterResolver } from '../adapters/logistics-provider-adapter.resolver';
 import { CreateProviderDto } from '../dto/create-provider.dto';
+import { UpdateProviderDto } from '../dto/update-provider.dto';
 import { CreateProviderConfigurationDto } from '../dto/create-provider-configuration.dto';
 import { UpdateProviderConfigurationDto } from '../dto/update-provider-configuration.dto';
+import { UpdateServiceStatusDto } from '../dto/update-service-status.dto';
 import { RolesGuard } from '../../../common/auth/roles.guard';
 import { Roles } from '../../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../auth/auth.types';
+import type { LogisticsProviderExecutionConfiguration } from '../interfaces/logistics-provider.interface';
+import type { LogisticsProvider } from '../interfaces/logistics-provider.interface';
+import { executeLogisticsProviderOperation } from '../routing/logistics-provider-operation';
 
 /**
  * Redact credential-like keys from provider configuration API responses.
@@ -78,19 +85,225 @@ export class ProviderManagementController {
     private readonly providerRegistry: ProviderRegistryService,
     private readonly providerSecretResolver: ProviderSecretResolver,
     private readonly auditService: AuditService,
+    private readonly logisticsAdapters: LogisticsProviderAdapterResolver,
   ) {}
 
   @Post()
-  async create(@Body() dto: CreateProviderDto) {
-    const provider = await this.providerRegistry.createProvider(dto);
+  @Roles('SUPER_ADMIN')
+  async create(
+    @Body() dto: CreateProviderDto,
+    @Req() request: Request & { user?: AuthenticatedUser },
+  ) {
+    const user = request.user;
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    const provider = await this.providerRegistry.createProvider(dto, user.id);
 
     return {
       success: true,
       data: {
         ...provider,
         baseUrl: redactProviderConfiguration(provider.baseUrl) as string | null,
+        metadata: redactProviderConfiguration(provider.metadata),
+        integrationStatus: this.integrationStatus(provider.adapterKey, provider.capabilities),
       },
     };
+  }
+
+  @Patch('services/:id')
+  @Roles('SUPER_ADMIN')
+  async updateServiceStatus(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateServiceStatusDto,
+    @Req() request: Request & { user?: AuthenticatedUser },
+  ) {
+    const user = request.user;
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+
+    const service = await this.providerRegistry.setServiceEnabled(
+      id,
+      dto.enabled,
+      user.id,
+    );
+
+    return {
+      success: true,
+      data: service,
+    };
+  }
+  @Patch(':id')
+  @Roles('SUPER_ADMIN')
+  async update(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateProviderDto,
+    @Req() request: Request & { user?: AuthenticatedUser },
+  ) {
+    const user = request.user;
+    if (!user) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    const existing = await this.providerRegistry.findProviderById(id);
+    if (!existing) {
+      throw new NotFoundException('Provider not found');
+    }
+    const capabilities = dto.capabilities ?? existing.capabilities;
+    const status = dto.status ?? existing.status;
+    if (capabilities.logistics === true && status === 'ACTIVE') {
+      try {
+        this.logisticsAdapters.resolve(existing.adapterKey);
+      } catch {
+        throw new ConflictException(
+          'A production logistics adapter must be registered before this provider can be activated',
+        );
+      }
+      const configurations = await this.providerRegistry.findConfigurations(id);
+      if (!configurations.some((configuration) => configuration.enabled)) {
+        throw new ConflictException(
+          'An enabled provider configuration is required before activation',
+        );
+      }
+    }
+
+    const provider = await this.providerRegistry.updateProvider(
+      id,
+      dto,
+      user.id,
+    );
+    return {
+      success: true,
+      data: {
+        ...provider,
+        baseUrl: redactProviderConfiguration(provider.baseUrl) as string | null,
+        capabilities: redactProviderConfiguration(provider.capabilities),
+        metadata: redactProviderConfiguration(provider.metadata),
+        integrationStatus: this.integrationStatus(
+          provider.adapterKey,
+          provider.capabilities,
+        ),
+      },
+    };
+  }
+
+  @Post(':providerId/test-connection')
+  @Roles('SUPER_ADMIN')
+  async testConnection(
+    @Param('providerId', new ParseUUIDPipe()) providerId: string,
+  ) {
+    const provider = await this.providerRegistry.findProviderById(providerId);
+    if (!provider) {
+      throw new NotFoundException('Provider not found');
+    }
+    if (provider.capabilities.logistics !== true || !provider.adapterKey) {
+      return {
+        success: true,
+        data: { status: 'NOT_CONFIGURED' as const },
+      };
+    }
+
+    let adapter: LogisticsProvider;
+    try {
+      adapter = this.logisticsAdapters.resolve(provider.adapterKey);
+    } catch {
+      await this.providerRegistry.recordLogisticsProviderEvent({
+        providerId,
+        eventType: 'CONNECTION_TEST',
+        outcome: 'UNSUPPORTED',
+        errorCode: 'PRODUCTION_ADAPTER_NOT_REGISTERED',
+      });
+      return {
+        success: true,
+        data: { status: 'NOT_CONNECTED' as const },
+      };
+    }
+
+    const configurations =
+      await this.providerRegistry.findConfigurations(providerId);
+    const configuration = configurations.find((item) => item.enabled);
+    if (!configuration) {
+      await this.providerRegistry.recordLogisticsProviderEvent({
+        providerId,
+        eventType: 'CONNECTION_TEST',
+        outcome: 'UNAVAILABLE',
+        errorCode: 'PROVIDER_CONFIGURATION_MISSING',
+      });
+      return {
+        success: true,
+        data: { status: 'NOT_CONFIGURED' as const },
+      };
+    }
+    if (!adapter.testConnection) {
+      await this.providerRegistry.recordLogisticsProviderEvent({
+        providerId,
+        providerConfigurationId: configuration.id,
+        eventType: 'CONNECTION_TEST',
+        outcome: 'UNSUPPORTED',
+        errorCode: 'CONNECTION_TEST_NOT_IMPLEMENTED',
+      });
+      return {
+        success: true,
+        data: { status: 'NOT_CONNECTED' as const },
+      };
+    }
+
+    let credentials: string;
+    try {
+      credentials = await this.providerSecretResolver.resolveAsync(
+        configuration.secretRef,
+      );
+    } catch {
+      await this.providerRegistry.recordLogisticsProviderEvent({
+        providerId,
+        providerConfigurationId: configuration.id,
+        eventType: 'CONNECTION_TEST',
+        outcome: 'UNAVAILABLE',
+        errorCode: 'PROVIDER_CREDENTIALS_UNAVAILABLE',
+      });
+      return {
+        success: true,
+        data: { status: 'NOT_CONFIGURED' as const },
+      };
+    }
+
+    const executionConfiguration: LogisticsProviderExecutionConfiguration = {
+      id: configuration.id,
+      config: configuration.config,
+      credentials,
+    };
+    try {
+      const connected = await executeLogisticsProviderOperation(
+        (signal) =>
+          adapter.testConnection!({
+            ...executionConfiguration,
+            signal,
+          }),
+      );
+      await this.providerRegistry.recordLogisticsProviderEvent({
+        providerId,
+        providerConfigurationId: configuration.id,
+        eventType: 'CONNECTION_TEST',
+        outcome: connected ? 'SUCCEEDED' : 'UNAVAILABLE',
+        errorCode: connected ? null : 'PROVIDER_CONNECTION_UNAVAILABLE',
+      });
+      return {
+        success: true,
+        data: { status: connected ? 'CONNECTED' as const : 'NOT_CONNECTED' as const },
+      };
+    } catch {
+      await this.providerRegistry.recordLogisticsProviderEvent({
+        providerId,
+        providerConfigurationId: configuration.id,
+        eventType: 'CONNECTION_TEST',
+        outcome: 'FAILED',
+        errorCode: 'PROVIDER_CONNECTION_TEST_FAILED',
+      });
+      return {
+        success: true,
+        data: { status: 'NOT_CONNECTED' as const },
+      };
+    }
   }
 
   @Post('configurations')
@@ -139,7 +352,9 @@ export class ProviderManagementController {
         name: provider.name,
         status: provider.status,
         baseUrl: redactProviderConfiguration(provider.baseUrl) as string | null,
-        capabilities: provider.capabilities,
+        capabilities: redactProviderConfiguration(provider.capabilities),
+        metadata: redactProviderConfiguration(provider.metadata),
+        integrationStatus: this.integrationStatus(provider.adapterKey, provider.capabilities),
         createdAt: provider.createdAt,
         updatedAt: provider.updatedAt,
       })),
@@ -158,7 +373,9 @@ export class ProviderManagementController {
             name: provider.name,
             status: provider.status,
             baseUrl: redactProviderConfiguration(provider.baseUrl) as string | null,
-            capabilities: provider.capabilities,
+            capabilities: redactProviderConfiguration(provider.capabilities),
+            metadata: redactProviderConfiguration(provider.metadata),
+            integrationStatus: this.integrationStatus(provider.adapterKey, provider.capabilities),
             createdAt: provider.createdAt,
             updatedAt: provider.updatedAt,
           }
@@ -228,6 +445,27 @@ export class ProviderManagementController {
     };
   }
 
+  @Get('logistics/overview')
+  @Roles('SUPER_ADMIN')
+  async findLogisticsOverview() {
+    const overview =
+      await this.providerRegistry.findLogisticsOperationsOverview();
+    return {
+      success: true,
+      data: {
+        providers: overview.providers.map((provider) => ({
+          ...provider,
+          metadata: redactProviderConfiguration(provider.metadata),
+          integrationStatus: this.integrationStatus(
+            provider.adapterKey,
+            { logistics: true },
+          ),
+        })),
+        recentEvents: overview.recentEvents,
+      },
+    };
+  }
+
   @Get(':providerId/secrets/status')
   @Roles('SUPER_ADMIN')
   async getCredentialStatus(
@@ -238,8 +476,11 @@ export class ProviderManagementController {
     if (!provider) {
       throw new NotFoundException('Provider not found');
     }
-    if (provider.adapterKey !== 'FLUTTERWAVE') {
-      throw new BadRequestException('Credential vault endpoint is only available for Flutterwave');
+    if (
+      provider.adapterKey !== 'FLUTTERWAVE' &&
+      provider.capabilities.logistics !== true
+    ) {
+      throw new BadRequestException('Encrypted credentials are not enabled for this provider type');
     }
 
     const status = await this.providerSecretResolver.getSecretStatus(providerId);
@@ -268,8 +509,11 @@ export class ProviderManagementController {
     if (!provider) {
       throw new NotFoundException('Provider not found');
     }
-    if (provider.adapterKey !== 'FLUTTERWAVE') {
-      throw new BadRequestException('Credential vault endpoint is only available for Flutterwave');
+    if (
+      provider.adapterKey !== 'FLUTTERWAVE' &&
+      provider.capabilities.logistics !== true
+    ) {
+      throw new BadRequestException('Encrypted credentials are not enabled for this provider type');
     }
 
     const apiSecret = body?.apiSecret;
@@ -332,10 +576,29 @@ export class ProviderManagementController {
 
     return {
       success: true,
-      message: 'Flutterwave credentials saved securely',
+      message: 'Provider credentials saved securely',
       data: {
         hasApiSecret: after.apiSecretConfigured,
         hasWebhookSecret: after.webhookSecretConfigured,
       },
     };
-  }}
+  }
+
+  private integrationStatus(
+    adapterKey: string | null,
+    capabilities: Record<string, unknown>,
+  ): 'NOT_APPLICABLE' | 'NOT_CONFIGURED' | 'NOT_CONNECTED' {
+    if (capabilities.logistics !== true) {
+      return 'NOT_APPLICABLE';
+    }
+    if (!adapterKey) {
+      return 'NOT_CONFIGURED';
+    }
+    try {
+      this.logisticsAdapters.resolve(adapterKey);
+      return 'NOT_CONNECTED';
+    } catch {
+      return 'NOT_CONNECTED';
+    }
+  }
+}

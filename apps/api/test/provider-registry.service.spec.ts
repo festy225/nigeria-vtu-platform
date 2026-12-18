@@ -1,4 +1,4 @@
-﻿import { BadRequestException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import { ProviderRegistryService } from '../src/modules/providers/registry/provider-registry.service';
 
 describe('ProviderRegistryService.createProviderConfiguration', () => {
@@ -267,5 +267,106 @@ describe('ProviderRegistryService.updateProviderConfiguration', () => {
     const auditPayload = JSON.stringify(audit.record.mock.calls[0][0]);
     expect(auditPayload).not.toContain(secretRef);
     expect(auditPayload).not.toContain('timeoutMs');
+  });
+});
+
+describe('ProviderRegistryService.setServiceEnabled', () => {
+  const serviceId = '1e8d2d3c-019f-43ac-bc0b-543d65a8dfde';
+  const actorId = 'super-admin-id';
+
+  it('updates the service and records the audit event in the same transaction', async () => {
+    const client = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes('FROM services') && sql.includes('FOR UPDATE')) {
+          return {
+            rows: [{
+              id: serviceId,
+              code: 'ECOMMERCE',
+              name: 'E-commerce',
+              enabled: false,
+            }],
+            rowCount: 1,
+          };
+        }
+
+        if (sql.includes('UPDATE services') && sql.includes('RETURNING')) {
+          return {
+            rows: [{
+              id: serviceId,
+              code: 'ECOMMERCE',
+              name: 'E-commerce',
+              enabled: true,
+              updated_at: new Date('2026-12-11T10:00:00.000Z'),
+            }],
+            rowCount: 1,
+          };
+        }
+
+        return { rows: [], rowCount: 1 };
+      }),
+    };
+
+    const database = {
+      withTransaction: jest.fn(async (callback) => callback(client)),
+      query: jest.fn(),
+    };
+    const audit = { record: jest.fn().mockResolvedValue(undefined) };
+
+    const service = new ProviderRegistryService(
+      database as never,
+      audit as never,
+    );
+
+    const result = await service.setServiceEnabled(
+      serviceId,
+      true,
+      actorId,
+    );
+
+    expect(result).toMatchObject({
+      id: serviceId,
+      code: 'ECOMMERCE',
+      name: 'E-commerce',
+      enabled: true,
+    });
+
+    const statements = client.query.mock.calls.map(([sql]) => String(sql));
+    expect(statements.some((sql) => sql.includes('FOR UPDATE'))).toBe(true);
+    expect(statements.some((sql) => sql.includes('UPDATE services'))).toBe(true);
+
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId,
+        action: 'SERVICE_ENABLED',
+        resourceType: 'SERVICE',
+        resourceId: serviceId,
+        beforeData: expect.objectContaining({ enabled: false }),
+        afterData: expect.objectContaining({ enabled: true }),
+      }),
+      client,
+    );
+  });
+
+  it('rejects an unknown service without updating or auditing', async () => {
+    const client = {
+      query: jest.fn().mockResolvedValue({ rows: [], rowCount: 0 }),
+    };
+    const database = {
+      withTransaction: jest.fn(async (callback) => callback(client)),
+      query: jest.fn(),
+    };
+    const audit = { record: jest.fn().mockResolvedValue(undefined) };
+
+    const service = new ProviderRegistryService(
+      database as never,
+      audit as never,
+    );
+
+    await expect(
+      service.setServiceEnabled(serviceId, true, actorId),
+    ).rejects.toThrow('Service not found');
+
+    expect(client.query).toHaveBeenCalledTimes(1);
+    expect(audit.record).not.toHaveBeenCalled();
   });
 });

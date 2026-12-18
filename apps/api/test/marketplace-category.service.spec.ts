@@ -94,8 +94,18 @@ describe('MarketplaceCategoryService', () => {
     const result = await service.listEnabledCategories();
 
     expect(result).toEqual([rootCategory, child]);
-    expect(database.query.mock.calls[0]?.[0]).toContain('WHERE enabled = true');
-    expect(database.query.mock.calls[0]?.[0]).toContain('parent_id');
+    expect(database.query.mock.calls[0]?.[0]).toContain(
+      'WITH RECURSIVE visible_categories AS',
+    );
+    expect(database.query.mock.calls[0]?.[0]).toContain(
+      'WHERE parent_id IS NULL AND enabled = true',
+    );
+    expect(database.query.mock.calls[0]?.[0]).toContain(
+      'WHERE child.enabled = true',
+    );
+    expect(database.query.mock.calls[0]?.[0]).toContain(
+      'JOIN visible_categories parent',
+    );
   });
 
   it('does not return a disabled category from category lookup', async () => {
@@ -105,7 +115,10 @@ describe('MarketplaceCategoryService', () => {
       service.getEnabledCategory('disabled-category-id'),
     ).rejects.toThrow(NotFoundException);
     expect(database.query.mock.calls[0]?.[0]).toContain(
-      'id = $1 AND enabled = true',
+      'WITH RECURSIVE category_path(id, parent_id, enabled) AS',
+    );
+    expect(database.query.mock.calls[0]?.[0]).toContain(
+      'COALESCE((SELECT bool_and(enabled) FROM category_path), false)',
     );
   });
 

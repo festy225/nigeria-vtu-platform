@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import type { CurrencyCode } from '@nigeria-vtu-platform/shared';
 import { DatabaseService } from '../../infrastructure/database/database.service';
+import { MarketplaceProductAttributeService } from './marketplace-product-attribute.service';
 
 interface MarketplaceCatalogProductRow {
   id: string;
@@ -66,13 +67,35 @@ export interface MarketplaceCatalogVariant {
 
 @Injectable()
 export class MarketplaceCatalogService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly productAttributes: MarketplaceProductAttributeService,
+  ) {}
 
-  async listProducts(): Promise<MarketplaceCatalogProduct[]> {
+  async listProducts(categoryId?: string): Promise<MarketplaceCatalogProduct[]> {
+    const categoryIds =
+      categoryId === undefined
+        ? undefined
+        : await this.getEnabledCategoryScope(categoryId);
+    const categoryFilter =
+      categoryIds === undefined
+        ? ''
+        : 'AND product.category_id = ANY($1::uuid[])';
     const result = await this.database.query<MarketplaceCatalogProductRow>(
       `SELECT product.id, product.category_id, category.name AS category_name,
               seller.store_name AS seller_name, product.name,
-              product.description, product.image_url, product.price_minor::text AS price_minor,
+              product.description, COALESCE(
+                 NULLIF(product.image_url, ''),
+                 (
+                   SELECT '/api/v1/marketplace/products/' || product.id::text ||
+                          '/media/' || media.id::text
+                   FROM marketplace_product_media media
+                   WHERE media.product_id = product.id
+                     AND media.media_type = 'IMAGE'
+                   ORDER BY media.display_order ASC, media.created_at ASC, media.id ASC
+                   LIMIT 1
+                 )
+               ) AS image_url, product.price_minor::text AS price_minor,
               product.currency,
               EXISTS (
                 SELECT 1
@@ -89,10 +112,53 @@ export class MarketplaceCatalogService {
          AND seller.onboarding_status = 'APPROVED'
          AND seller.kyc_status = 'VERIFIED'
          AND seller.risk_status IN ('NORMAL', 'WATCH')
+         ${categoryFilter}
        ORDER BY product.created_at DESC, product.id`,
+      categoryIds === undefined ? [] : [categoryIds],
     );
 
     return result.rows.map((row) => this.mapProduct(row));
+  }
+
+  private async getEnabledCategoryScope(categoryId: string): Promise<string[]> {
+    const result = await this.database.query<{ id: string }>(
+      `WITH RECURSIVE category_path(id, parent_id, enabled) AS (
+         SELECT id, parent_id, enabled
+         FROM marketplace_product_categories
+         WHERE id = $1
+
+         UNION
+
+         SELECT parent.id, parent.parent_id, parent.enabled
+         FROM marketplace_product_categories parent
+         JOIN category_path child ON parent.id = child.parent_id
+       ),
+       path_status AS (
+         SELECT COALESCE(bool_and(enabled), false) AS all_enabled
+         FROM category_path
+       ),
+       category_scope(id, parent_id, enabled) AS (
+         SELECT category.id, category.parent_id, category.enabled
+         FROM marketplace_product_categories category
+         CROSS JOIN path_status
+         WHERE category.id = $1 AND path_status.all_enabled
+
+         UNION
+
+         SELECT child.id, child.parent_id, child.enabled
+         FROM marketplace_product_categories child
+         JOIN category_scope parent ON child.parent_id = parent.id
+         WHERE child.enabled = true
+       )
+       SELECT id FROM category_scope ORDER BY id`,
+      [categoryId],
+    );
+
+    if (!result.rows.length) {
+      throw new NotFoundException('Marketplace category not found');
+    }
+
+    return result.rows.map((row) => row.id);
   }
 
   async getStorefront(slug: string) {
@@ -120,7 +186,18 @@ export class MarketplaceCatalogService {
     const productsResult = await this.database.query<MarketplaceCatalogProductRow>(
       `SELECT product.id, product.category_id, category.name AS category_name,
               seller.store_name AS seller_name, product.name,
-              product.description, product.image_url,
+              product.description, COALESCE(
+                 NULLIF(product.image_url, ''),
+                 (
+                   SELECT '/api/v1/marketplace/products/' || product.id::text ||
+                          '/media/' || media.id::text
+                   FROM marketplace_product_media media
+                   WHERE media.product_id = product.id
+                     AND media.media_type = 'IMAGE'
+                   ORDER BY media.display_order ASC, media.created_at ASC, media.id ASC
+                   LIMIT 1
+                 )
+               ) AS image_url,
               product.price_minor::text AS price_minor, product.currency,
               EXISTS (
                 SELECT 1
@@ -158,7 +235,18 @@ export class MarketplaceCatalogService {
     const result = await this.database.query<MarketplaceCatalogProductRow>(
       `SELECT product.id, product.category_id, category.name AS category_name,
               seller.store_name AS seller_name, product.name,
-              product.description, product.image_url, product.price_minor::text AS price_minor,
+              product.description, COALESCE(
+                 NULLIF(product.image_url, ''),
+                 (
+                   SELECT '/api/v1/marketplace/products/' || product.id::text ||
+                          '/media/' || media.id::text
+                   FROM marketplace_product_media media
+                   WHERE media.product_id = product.id
+                     AND media.media_type = 'IMAGE'
+                   ORDER BY media.display_order ASC, media.created_at ASC, media.id ASC
+                   LIMIT 1
+                 )
+               ) AS image_url, product.price_minor::text AS price_minor,
               product.currency,
               EXISTS (
                 SELECT 1
@@ -187,7 +275,10 @@ export class MarketplaceCatalogService {
     const variants = product.has_variants
       ? await this.listAvailableVariants(productId)
       : [];
-    return { ...mappedProduct, variants };
+    const attributes =
+      await this.productAttributes.getPublicAssignments(productId);
+
+    return { ...mappedProduct, variants, attributes };
   }
 
   private async listAvailableVariants(

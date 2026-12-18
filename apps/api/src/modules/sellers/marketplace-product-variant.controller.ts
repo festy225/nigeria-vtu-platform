@@ -73,6 +73,6 @@ export class MarketplaceProductVariantController {
     @Param('variantId', new ParseUUIDPipe()) variantId: string,
   ) {
     await this.variants.deleteVariant(user.id, productId, variantId);
-    return { deleted: true };
+    return { disabled: true };
   }
 }

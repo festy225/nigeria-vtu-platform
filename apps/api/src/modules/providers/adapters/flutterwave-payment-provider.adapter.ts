@@ -44,7 +44,10 @@ export class FlutterwavePaymentProviderAdapter implements PaymentProvider {
         },
         customizations: {
           title: 'CHIMZO',
-          description: 'CHIMZO seller membership payment',
+          description:
+            request.metadata.paymentPurpose === 'MARKETPLACE_ORDER'
+              ? 'CHIMZO marketplace order payment'
+              : 'CHIMZO payment',
         },
       }),
     });

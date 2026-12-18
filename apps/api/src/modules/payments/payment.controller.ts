@@ -89,6 +89,16 @@ export class PaymentController {
 
   @UseGuards(FeatureGuard)
   @RequiresFeature('MARKETPLACE_ENABLED')
+  @Get('marketplace-orders/:orderId/verify')
+  verifyMarketplaceOrderPayment(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+  ) {
+    return this.payments.verifyMarketplaceOrderPayment(user.id, orderId);
+  }
+
+  @UseGuards(FeatureGuard)
+  @RequiresFeature('MARKETPLACE_ENABLED')
   @Post('marketplace-orders/:orderId')
   createMarketplacePayment(
     @CurrentUser() user: AuthenticatedUser,

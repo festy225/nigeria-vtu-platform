@@ -1,5 +1,6 @@
 import {
   IsBoolean,
+  IsNotEmpty,
   IsNumber,
   Max,
   Min,
@@ -16,14 +17,17 @@ export class CreateCustomerAddressDto {
   label?: string;
 
   @IsString()
+  @IsNotEmpty()
   @MaxLength(160)
   recipientName!: string;
 
   @IsString()
+  @IsNotEmpty()
   @MaxLength(40)
   recipientPhone!: string;
 
   @IsString()
+  @IsNotEmpty()
   @MaxLength(240)
   addressLine1!: string;
 
@@ -33,6 +37,7 @@ export class CreateCustomerAddressDto {
   addressLine2?: string;
 
   @IsString()
+  @IsNotEmpty()
   @MaxLength(120)
   city!: string;
 

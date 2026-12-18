@@ -5,6 +5,46 @@ export type FlattenedMarketplaceCategory = {
   depth: number;
 };
 
+function sortMarketplaceCategories(
+  categories: MarketplaceProductCategory[],
+): MarketplaceProductCategory[] {
+  return [...categories].sort(
+    (a, b) =>
+      (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
+      a.name.localeCompare(b.name),
+  );
+}
+
+export function getMarketplaceCategoryChildren(
+  categories: MarketplaceProductCategory[],
+  parentId: string | null,
+): MarketplaceProductCategory[] {
+  return sortMarketplaceCategories(
+    categories.filter((category) => (category.parent_id ?? null) === parentId),
+  );
+}
+
+export function getMarketplaceCategoryPath(
+  categories: MarketplaceProductCategory[],
+  categoryId: string,
+): MarketplaceProductCategory[] | null {
+  const categoriesById = new Map(categories.map((category) => [category.id, category]));
+  const path: MarketplaceProductCategory[] = [];
+  const visited = new Set<string>();
+  let category = categoriesById.get(categoryId);
+
+  while (category) {
+    if (visited.has(category.id) || category.enabled === false) return null;
+    visited.add(category.id);
+    path.push(category);
+
+    if (category.parent_id === null) return path.reverse();
+    category = categoriesById.get(category.parent_id);
+  }
+
+  return null;
+}
+
 export function flattenMarketplaceCategories(
   categories: MarketplaceProductCategory[],
 ): FlattenedMarketplaceCategory[] {
@@ -17,18 +57,11 @@ export function flattenMarketplaceCategories(
     byParent.set(parentId, siblings);
   }
 
-  const sort = (items: MarketplaceProductCategory[]) =>
-    [...items].sort(
-      (a, b) =>
-        (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
-        a.name.localeCompare(b.name),
-    );
-
   const result: FlattenedMarketplaceCategory[] = [];
   const visited = new Set<string>();
 
   function visit(parentId: string | null, depth: number) {
-    for (const category of sort(byParent.get(parentId) ?? [])) {
+    for (const category of sortMarketplaceCategories(byParent.get(parentId) ?? [])) {
       if (visited.has(category.id)) continue;
       visited.add(category.id);
       result.push({ category, depth });
@@ -39,7 +72,7 @@ export function flattenMarketplaceCategories(
   visit(null, 0);
 
   // Keep orphaned or cyclic records visible to administrators instead of hiding them.
-  for (const category of sort(categories)) {
+  for (const category of sortMarketplaceCategories(categories)) {
     if (!visited.has(category.id)) {
       visited.add(category.id);
       result.push({ category, depth: 0 });

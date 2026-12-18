@@ -353,7 +353,7 @@ describe('MarketplaceProductVariantService', () => {
     ]);
   });
 
-  it('updates and deletes an owned variant with audit events', async () => {
+  it('updates and disables an owned variant with audit events', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
       .mockResolvedValueOnce({ rows: [variant] })
@@ -438,11 +438,12 @@ describe('MarketplaceProductVariantService', () => {
       .mockResolvedValueOnce({ rows: [] });
     await service.deleteVariant('user-id', product.id, variant.id);
     expect(client.query.mock.calls[3]?.[0]).toContain(
-      'DELETE FROM marketplace_product_variants',
+      'UPDATE marketplace_product_variants',
     );
+    expect(client.query.mock.calls[3]?.[0]).toContain('SET enabled = FALSE');
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        action: 'MARKETPLACE_PRODUCT_VARIANT_DELETED',
+        action: 'MARKETPLACE_PRODUCT_VARIANT_DISABLED',
       }),
       client,
     );

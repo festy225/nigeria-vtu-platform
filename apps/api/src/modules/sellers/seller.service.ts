@@ -1910,9 +1910,11 @@ export class SellerService {
       status: string;
       currency: CurrencyCode;
       subtotal_minor: string | number;
+      delivery_fee_minor: string | number;
       total_minor: string | number;
       item_count: string | number;
       seller_total_minor: string | number;
+      seller_delivery_fee_minor: string | number;
       created_at: Date;
       updated_at: Date;
     }>(
@@ -1922,21 +1924,28 @@ export class SellerService {
          o.status,
          o.currency,
          o.subtotal_minor,
+         o.delivery_fee_minor,
          o.total_minor,
          COUNT(item.id)::int AS item_count,
          COALESCE(SUM(item.line_total_minor), 0)::bigint AS seller_total_minor,
+         COALESCE(MAX(selection.delivery_fee_minor), 0)::bigint
+           AS seller_delivery_fee_minor,
          o.created_at,
          o.updated_at
        FROM marketplace_orders o
        JOIN marketplace_order_items item
          ON item.order_id = o.id
         AND item.seller_id = $1
+       LEFT JOIN marketplace_order_delivery_selections selection
+         ON selection.order_id = o.id
+        AND selection.seller_id = item.seller_id
        GROUP BY
          o.id,
          o.order_number,
          o.status,
          o.currency,
          o.subtotal_minor,
+         o.delivery_fee_minor,
          o.total_minor,
          o.created_at,
          o.updated_at
@@ -1950,9 +1959,13 @@ export class SellerService {
       status: order.status,
       currency: order.currency,
       subtotalMinor: this.toSafeMinor(order.subtotal_minor),
+      deliveryFeeMinor: this.toSafeMinor(order.delivery_fee_minor),
       totalMinor: this.toSafeMinor(order.total_minor),
       itemCount: Number(order.item_count),
       sellerTotalMinor: this.toSafeMinor(order.seller_total_minor),
+      sellerDeliveryFeeMinor: this.toSafeMinor(
+        order.seller_delivery_fee_minor,
+      ),
       createdAt: order.created_at,
       updatedAt: order.updated_at,
     }));
@@ -1967,9 +1980,11 @@ export class SellerService {
       status: string;
       currency: CurrencyCode;
       subtotal_minor: string | number;
+      delivery_fee_minor: string | number;
       total_minor: string | number;
       item_count: string | number;
       seller_total_minor: string | number;
+      seller_delivery_fee_minor: string | number;
       created_at: Date;
       updated_at: Date;
     }>(
@@ -1979,16 +1994,22 @@ export class SellerService {
          o.status,
          o.currency,
          o.subtotal_minor,
+         o.delivery_fee_minor,
          o.total_minor,
          COUNT(item.id)::int AS item_count,
          COALESCE(SUM(item.line_total_minor), 0)::bigint
            AS seller_total_minor,
+         COALESCE(MAX(selection.delivery_fee_minor), 0)::bigint
+           AS seller_delivery_fee_minor,
          o.created_at,
          o.updated_at
        FROM marketplace_orders o
        JOIN marketplace_order_items item
          ON item.order_id = o.id
         AND item.seller_id = $1
+       LEFT JOIN marketplace_order_delivery_selections selection
+         ON selection.order_id = o.id
+        AND selection.seller_id = item.seller_id
        WHERE o.id = $2
        GROUP BY
          o.id,
@@ -1996,6 +2017,7 @@ export class SellerService {
          o.status,
          o.currency,
          o.subtotal_minor,
+         o.delivery_fee_minor,
          o.total_minor,
          o.created_at,
          o.updated_at`,
@@ -2048,9 +2070,13 @@ export class SellerService {
       status: order.status,
       currency: order.currency,
       subtotalMinor: this.toSafeMinor(order.subtotal_minor),
+      deliveryFeeMinor: this.toSafeMinor(order.delivery_fee_minor),
       totalMinor: this.toSafeMinor(order.total_minor),
       itemCount: Number(order.item_count),
       sellerTotalMinor: this.toSafeMinor(order.seller_total_minor),
+      sellerDeliveryFeeMinor: this.toSafeMinor(
+        order.seller_delivery_fee_minor,
+      ),
       createdAt: order.created_at,
       updatedAt: order.updated_at,
       items: items.rows.map((item) => ({

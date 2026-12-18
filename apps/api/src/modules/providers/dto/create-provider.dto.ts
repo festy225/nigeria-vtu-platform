@@ -22,4 +22,8 @@ export class CreateProviderDto {
   @IsOptional()
   @IsObject()
   capabilities?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsObject()
+  metadata?: Record<string, unknown>;
 }

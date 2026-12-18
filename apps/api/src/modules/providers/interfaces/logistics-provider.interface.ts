@@ -1,7 +1,10 @@
+import type { CurrencyCode } from '@nigeria-vtu-platform/shared';
+
 export interface LogisticsProviderExecutionConfiguration {
   id: string;
   config: Record<string, unknown>;
   credentials: string;
+  signal?: AbortSignal;
 }
 
 export interface LogisticsLocation {
@@ -9,6 +12,7 @@ export interface LogisticsLocation {
   addressLine2?: string | null;
   city: string;
   stateProvince?: string | null;
+  localGovernmentArea?: string | null;
   postalCode?: string | null;
   countryCode: string;
   latitude?: number | null;
@@ -34,6 +38,56 @@ export interface CheckLogisticsServiceabilityResponse {
   serviceable: boolean;
   rawPayload?: unknown;
 }
+
+export interface LogisticsServiceRequirements {
+  serviceType?: string | null;
+  signatureRequired?: boolean;
+  fragile?: boolean;
+  insuranceRequired?: boolean;
+}
+
+export interface LogisticsQuotationRequest {
+  providerConfiguration?: LogisticsProviderExecutionConfiguration;
+  origin: LogisticsLocation;
+  destination: LogisticsLocation;
+  packages: LogisticsPackage[];
+  currency: CurrencyCode;
+  requirements?: LogisticsServiceRequirements;
+}
+
+export type LogisticsQuotationExpiry =
+  | {
+      status: 'EXPIRES_AT';
+      expiresAt: string;
+    }
+  | {
+      status: 'NOT_PROVIDED';
+    };
+
+export interface LogisticsDeliveryQuotation {
+  providerIdentifier: string;
+  quotationReference: string;
+  deliveryFeeMinor: number;
+  currency: CurrencyCode;
+  estimatedDeliveryDurationMinutes: number | null;
+  estimatedDeliveryDate: string | null;
+  serviceType: string | null;
+  expiry: LogisticsQuotationExpiry;
+  simulated: boolean;
+  metadata: Record<string, unknown>;
+}
+
+export type LogisticsQuotationResponse =
+  | {
+      status: 'QUOTED';
+      quotation: LogisticsDeliveryQuotation;
+    }
+  | {
+      status: 'UNAVAILABLE';
+      providerIdentifier: string;
+      reason: string;
+      simulated: boolean;
+    };
 
 export type LogisticsTrackingStatus =
   | 'BOOKED'
@@ -72,9 +126,17 @@ export interface LogisticsProvider {
 
   isAvailable(): Promise<boolean>;
 
+  testConnection?(
+    configuration: LogisticsProviderExecutionConfiguration,
+  ): Promise<boolean>;
+
   checkServiceability(
     request: CheckLogisticsServiceabilityRequest,
   ): Promise<CheckLogisticsServiceabilityResponse>;
+
+  quoteDelivery?(
+    request: LogisticsQuotationRequest,
+  ): Promise<LogisticsQuotationResponse>;
 
   findOffices(
     request: FindLogisticsOfficesRequest,

@@ -63,6 +63,12 @@ export class MarketplaceCustomerAddressesService {
   }
 
   async create(userId: string, dto: CreateCustomerAddressDto) {
+    this.validateRequiredAddressFields({
+      recipientName: dto.recipientName,
+      recipientPhone: dto.recipientPhone,
+      addressLine1: dto.addressLine1,
+      city: dto.city,
+    });
     this.validateCountryCode(dto.countryCode);
     this.validateCoordinates(dto.latitude, dto.longitude);
 
@@ -130,6 +136,12 @@ export class MarketplaceCustomerAddressesService {
 
       const merged = this.mergeAddress(existing, dto);
 
+      this.validateRequiredAddressFields({
+        recipientName: merged.recipientName,
+        recipientPhone: merged.recipientPhone,
+        addressLine1: merged.addressLine1,
+        city: merged.city,
+      });
       this.validateCountryCode(merged.countryCode);
       this.validateCoordinates(merged.latitude, merged.longitude);
 
@@ -305,6 +317,24 @@ export class MarketplaceCustomerAddressesService {
     if (!/^[A-Za-z]{2}$/.test(value)) {
       throw new BadRequestException(
         'Country code must contain exactly two letters',
+      );
+    }
+  }
+
+  private validateRequiredAddressFields(fields: {
+    recipientName: string;
+    recipientPhone: string;
+    addressLine1: string;
+    city: string;
+  }): void {
+    if (
+      !fields.recipientName.trim() ||
+      !fields.recipientPhone.trim() ||
+      !fields.addressLine1.trim() ||
+      !fields.city.trim()
+    ) {
+      throw new BadRequestException(
+        'Recipient name, phone, address line and city are required',
       );
     }
   }

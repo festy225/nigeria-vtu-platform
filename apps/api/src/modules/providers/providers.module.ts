@@ -10,9 +10,13 @@ import { MockPaymentProviderAdapter } from './adapters/mock-payment-provider.ada
 import { PaystackPaymentProviderAdapter } from './adapters/paystack-payment-provider.adapter';
 import { FlutterwavePaymentProviderAdapter } from './adapters/flutterwave-payment-provider.adapter';
 import { PaymentProviderAdapterResolver } from './adapters/payment-provider-adapter.resolver';
-import { MockLogisticsProviderAdapter } from './adapters/mock-logistics-provider.adapter';
-import { LogisticsProviderAdapterResolver } from './adapters/logistics-provider-adapter.resolver';
+import {
+  LOGISTICS_PROVIDER_ADAPTERS,
+  LogisticsProviderAdapterResolver,
+} from './adapters/logistics-provider-adapter.resolver';
 import { LogisticsProviderRouterService } from './routing/logistics-provider-router.service';
+import { LogisticsQuotationLifecycleService } from './routing/logistics-quotation-lifecycle.service';
+import { LogisticsQuotationController } from './routing/logistics-quotation.controller';
 import {
   KYC_PROVIDER_ADAPTERS,
   KycProviderAdapterResolver,
@@ -31,7 +35,7 @@ export const AIRTIME_PROVIDER_REGISTRATIONS = Symbol(
 
 @Module({
   imports: [AuthorizationModule, AuditModule],
-  controllers: [ProviderManagementController],
+  controllers: [ProviderManagementController, LogisticsQuotationController],
   providers: [
     ProviderSecretResolver,
     ProviderRegistryService,
@@ -46,9 +50,14 @@ export const AIRTIME_PROVIDER_REGISTRATIONS = Symbol(
     MockAirtimeProviderAdapter,
     AirtimeProviderAdapterResolver,
     PaymentProviderAdapterResolver,
-    MockLogisticsProviderAdapter,
+    {
+      // Register only production adapters here; none are integrated yet.
+      provide: LOGISTICS_PROVIDER_ADAPTERS,
+      useValue: [],
+    },
     LogisticsProviderAdapterResolver,
     LogisticsProviderRouterService,
+    LogisticsQuotationLifecycleService,
     PaymentProviderRouterService,
 
     {
@@ -101,9 +110,8 @@ export const AIRTIME_PROVIDER_REGISTRATIONS = Symbol(
     PaystackPaymentProviderAdapter,
     FlutterwavePaymentProviderAdapter,
     MockAirtimeProviderAdapter,
-    MockLogisticsProviderAdapter,
-    LogisticsProviderAdapterResolver,
     LogisticsProviderRouterService,
+    LogisticsQuotationLifecycleService,
   ],
 })
 export class ProvidersModule {}

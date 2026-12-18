@@ -146,6 +146,17 @@ describe('MarketplaceCustomerAddressesService', () => {
       expect(database.withTransaction).not.toHaveBeenCalled();
     });
 
+    it('rejects whitespace-only required address fields', async () => {
+      await expect(
+        service.create(
+          'user-1',
+          createDto({ recipientName: '   ' }),
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(database.withTransaction).not.toHaveBeenCalled();
+    });
+
     it('rejects coordinates when only latitude is supplied', async () => {
       await expect(
         service.create(

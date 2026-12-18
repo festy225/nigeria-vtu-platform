@@ -10,6 +10,7 @@ describe('ProviderManagementController configuration responses', () => {
     createProviderConfiguration: jest.fn(),
     findConfigurations: jest.fn(),
     updateProviderConfiguration: jest.fn(),
+    setServiceEnabled: jest.fn(),
   };
 
   let controller: ProviderManagementController;
@@ -23,6 +24,7 @@ describe('ProviderManagementController configuration responses', () => {
         saveSecret: jest.fn(),
       } as never,
       { record: jest.fn() } as never,
+      { resolve: jest.fn() } as never,
     );
   });
 
@@ -273,5 +275,57 @@ describe('ProviderManagementController configuration responses', () => {
     ).rejects.toThrow('Authentication required');
 
     expect(registry.updateProviderConfiguration).not.toHaveBeenCalled();
+  });
+  it('restricts service activation to SUPER_ADMIN', () => {
+    const roles = new Reflector().get(
+      ROLES_KEY,
+      ProviderManagementController.prototype.updateServiceStatus,
+    );
+
+    expect(roles).toEqual(['SUPER_ADMIN']);
+  });
+
+  it('updates service availability using the authenticated Super Admin', async () => {
+    const service = {
+      id: '1e8d2d3c-019f-43ac-bc0b-543d65a8dfde',
+      code: 'ECOMMERCE',
+      name: 'E-commerce',
+      enabled: true,
+      updatedAt: new Date('2026-12-11T10:00:00.000Z'),
+    };
+
+    registry.setServiceEnabled.mockResolvedValue(service);
+
+    const result = await controller.updateServiceStatus(
+      service.id,
+      { enabled: true },
+      {
+        user: {
+          id: 'super-admin-id',
+          email: null,
+          phone: null,
+          roles: ['SUPER_ADMIN'],
+        },
+      } as never,
+    );
+
+    expect(registry.setServiceEnabled).toHaveBeenCalledWith(
+      service.id,
+      true,
+      'super-admin-id',
+    );
+    expect(result).toEqual({ success: true, data: service });
+  });
+
+  it('rejects service activation when the authenticated user is missing', async () => {
+    await expect(
+      controller.updateServiceStatus(
+        '1e8d2d3c-019f-43ac-bc0b-543d65a8dfde',
+        { enabled: true },
+        {} as never,
+      ),
+    ).rejects.toThrow('Authentication required');
+
+    expect(registry.setServiceEnabled).not.toHaveBeenCalled();
   });
 });

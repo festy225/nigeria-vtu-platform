@@ -14,7 +14,7 @@ export class UpdateProviderConfigurationDto {
   enabled?: boolean;
 
   @IsOptional() @IsString() @MinLength(1) @MaxLength(255)
-  @Matches(/^(?:env:[A-Z][A-Z0-9_]*|vault:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:api_secret)$/i, { message: 'secretRef must be an environment reference or a provider API-secret vault reference' })
+  @Matches(/^(?:env:[A-Z][A-Z0-9_]*|vault:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}:api_secret)$/, { message: 'secretRef must be an environment reference or a provider API-secret vault reference' })
   secretRef?: string;
 
   @IsOptional() @IsObject()

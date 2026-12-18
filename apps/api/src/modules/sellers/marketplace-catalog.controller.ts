@@ -3,6 +3,7 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { Public } from '../../common/auth/auth.decorators';
@@ -18,8 +19,11 @@ export class MarketplaceCatalogController {
 
   @Get()
   @Public()
-  listProducts() {
-    return this.catalog.listProducts();
+  listProducts(
+    @Query('categoryId', new ParseUUIDPipe({ optional: true }))
+    categoryId?: string,
+  ) {
+    return this.catalog.listProducts(categoryId);
   }
 
   @Get('store/:slug')

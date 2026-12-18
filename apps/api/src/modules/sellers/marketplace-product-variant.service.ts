@@ -459,7 +459,8 @@ export class MarketplaceProductVariantService {
         variantId,
       );
       await client.query(
-        `DELETE FROM marketplace_product_variants
+        `UPDATE marketplace_product_variants
+         SET enabled = FALSE, updated_at = now()
          WHERE product_id = $1 AND id = $2`,
         [productId, variantId],
       );
@@ -467,7 +468,7 @@ export class MarketplaceProductVariantService {
       await this.audit.record(
         {
           actorId: userId,
-          action: 'MARKETPLACE_PRODUCT_VARIANT_DELETED',
+          action: 'MARKETPLACE_PRODUCT_VARIANT_DISABLED',
           resourceType: 'MARKETPLACE_PRODUCT_VARIANT',
           resourceId: variantId,
           beforeData: {
@@ -478,7 +479,11 @@ export class MarketplaceProductVariantService {
             enabled: variant.enabled,
             attributeValues: this.assignmentAuditData(selections),
           },
-          afterData: null,
+          afterData: {
+            productId,
+            sku: variant.sku,
+            enabled: false,
+          },
         },
         client,
       );

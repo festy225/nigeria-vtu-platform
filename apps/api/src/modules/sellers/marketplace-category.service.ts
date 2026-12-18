@@ -31,10 +31,24 @@ export class MarketplaceCategoryService {
 
   async listEnabledCategories(): Promise<MarketplaceCategoryRow[]> {
     const result = await this.database.query<MarketplaceCategoryRow>(
-      `SELECT id, parent_id, slug, name, description, enabled, sort_order,
+      `WITH RECURSIVE visible_categories AS (
+         SELECT id, parent_id, slug, name, description, enabled, sort_order,
+                created_at, updated_at
+         FROM marketplace_product_categories
+         WHERE parent_id IS NULL AND enabled = true
+
+         UNION
+
+         SELECT child.id, child.parent_id, child.slug, child.name,
+                child.description, child.enabled, child.sort_order,
+                child.created_at, child.updated_at
+         FROM marketplace_product_categories child
+         JOIN visible_categories parent ON parent.id = child.parent_id
+         WHERE child.enabled = true
+       )
+       SELECT id, parent_id, slug, name, description, enabled, sort_order,
               created_at, updated_at
-       FROM marketplace_product_categories
-       WHERE enabled = true
+       FROM visible_categories
        ORDER BY parent_id NULLS FIRST, sort_order, name, id`,
     );
     return result.rows;
@@ -44,10 +58,23 @@ export class MarketplaceCategoryService {
     categoryId: string,
   ): Promise<MarketplaceCategoryRow> {
     const result = await this.database.query<MarketplaceCategoryRow>(
-      `SELECT id, parent_id, slug, name, description, enabled, sort_order,
-              created_at, updated_at
-       FROM marketplace_product_categories
-       WHERE id = $1 AND enabled = true`,
+      `WITH RECURSIVE category_path(id, parent_id, enabled) AS (
+         SELECT id, parent_id, enabled
+         FROM marketplace_product_categories
+         WHERE id = $1
+
+         UNION
+
+         SELECT parent.id, parent.parent_id, parent.enabled
+         FROM marketplace_product_categories parent
+         JOIN category_path child ON parent.id = child.parent_id
+       )
+       SELECT category.id, category.parent_id, category.slug, category.name,
+              category.description, category.enabled, category.sort_order,
+              category.created_at, category.updated_at
+       FROM marketplace_product_categories category
+       WHERE category.id = $1
+         AND COALESCE((SELECT bool_and(enabled) FROM category_path), false)`,
       [categoryId],
     );
     const category = result.rows[0];

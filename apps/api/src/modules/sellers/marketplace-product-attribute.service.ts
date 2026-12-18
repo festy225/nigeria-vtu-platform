@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ interface SelectedAttributeRow {
   code: string;
   name: string;
   attribute_type: MarketplaceProductAttributeType;
+  variant_defining: boolean;
   enabled: boolean;
 }
 
@@ -36,6 +38,11 @@ export interface ProductAttributeAssignment {
   attributeId: string;
   code: string;
   name: string;
+  attributeType: 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'NUMBER' | 'BOOLEAN';
+  required: boolean;
+  variantDefining: boolean;
+  customerSelectable: boolean;
+  customerSelectionRequired: boolean;
   textValue?: string | null;
   values: Array<{
     id: string;
@@ -61,18 +68,42 @@ export class MarketplaceProductAttributeService {
       userId,
       productId,
     );
+
+    return this.listAssignments(productId, false);
+  }
+
+  async getPublicAssignments(
+    productId: string,
+  ): Promise<ProductAttributeAssignment[]> {
+    return this.listAssignments(productId, true);
+  }
+
+  private async listAssignments(
+    productId: string,
+    enabledOnly: boolean,
+  ): Promise<ProductAttributeAssignment[]> {
     const result = await this.database.query<{
       attribute_id: string;
       attribute_code: string;
       attribute_name: string;
+      attribute_type: 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'NUMBER' | 'BOOLEAN';
+      required: boolean;
+      variant_defining: boolean;
+      customer_selectable: boolean;
+      customer_selection_required: boolean;
       text_value: string | null;
-      value_id: string;
-      value_code: string;
-      value: string;
+      value_id: string | null;
+      value_code: string | null;
+      value: string | null;
     }>(
       `SELECT assignment.attribute_id,
               attribute.code AS attribute_code,
               attribute.name AS attribute_name,
+              attribute.attribute_type,
+              attribute.required,
+              attribute.variant_defining,
+              assignment.customer_selectable,
+              assignment.customer_selection_required,
               assignment.text_value,
               selected_value.attribute_value_id AS value_id,
               attribute_value.code AS value_code,
@@ -86,27 +117,37 @@ export class MarketplaceProductAttributeService {
        LEFT JOIN marketplace_product_attribute_values attribute_value
          ON attribute_value.id = selected_value.attribute_value_id
         AND attribute_value.attribute_id = assignment.attribute_id
+        AND (NOT $2::boolean OR attribute_value.enabled = true)
        WHERE assignment.product_id = $1
+         AND (NOT $2::boolean OR attribute.enabled = true)
        ORDER BY attribute.sort_order, attribute.name, attribute.id,
                 attribute_value.sort_order, attribute_value.value,
                 attribute_value.id`,
-      [productId],
+      [productId, enabledOnly],
     );
 
     const assignments = new Map<string, ProductAttributeAssignment>();
+
     for (const row of result.rows) {
       let assignment = assignments.get(row.attribute_id);
+
       if (!assignment) {
         assignment = {
           attributeId: row.attribute_id,
           code: row.attribute_code,
           name: row.attribute_name,
+          attributeType: row.attribute_type,
+          required: row.required,
+          variantDefining: row.variant_defining,
+          customerSelectable: row.customer_selectable,
+          customerSelectionRequired: row.customer_selection_required,
           textValue: row.text_value,
           values: [],
         };
         assignments.set(row.attribute_id, assignment);
       }
-      if (row.value_id) {
+
+      if (row.value_id && row.value_code && row.value !== null) {
         assignment.values.push({
           id: row.value_id,
           code: row.value_code,
@@ -114,9 +155,9 @@ export class MarketplaceProductAttributeService {
         });
       }
     }
+
     return Array.from(assignments.values());
   }
-
   async replaceAssignments(
     userId: string,
     productId: string,
@@ -165,6 +206,30 @@ export class MarketplaceProductAttributeService {
         variantAttributeResult.rows.map((row) => row.attribute_id),
       );
 
+      // Previously assigned disabled values may remain on variant-linked
+      // attributes, but disabled values cannot be newly selected.
+      const preservedVariantValueIds = new Set(
+        before
+          .filter((assignment) => variantAttributeIds.has(assignment.attributeId))
+          .flatMap((assignment) => assignment.valueIds),
+      );
+      const selectedValueById = new Map(
+        values.map((value) => [value.id, value]),
+      );
+      for (const selection of dto.attributes) {
+        for (const valueId of selection.valueIds ?? []) {
+          const value = selectedValueById.get(valueId);
+          if (
+            !value ||
+            !value.enabled && !preservedVariantValueIds.has(valueId)
+          ) {
+            throw new BadRequestException(
+              'Every selected value must be enabled unless it is already assigned to an existing variant',
+            );
+          }
+        }
+      }
+
       const beforeByAttribute = new Map(
         before.map((assignment) => [assignment.attributeId, assignment]),
       );
@@ -186,7 +251,7 @@ export class MarketplaceProductAttributeService {
         if (
           !existing ||
           !incoming ||
-          JSON.stringify(existingValueIds) !== JSON.stringify(incomingValueIds) ||
+          existingValueIds.some((valueId) => !incomingValueIds.includes(valueId)) ||
           existingText !== incomingText
         ) {
           throw new BadRequestException(
@@ -208,26 +273,56 @@ export class MarketplaceProductAttributeService {
         [productId, keepAttributeIds],
       );
 
-      // Update only assignments that are not used by variants.
+      // Variant-linked assignments are immutable for existing selections,
+      // but sellers may add further enabled values without replacing them.
       for (const attribute of attributes) {
+        const selection = incomingByAttribute.get(attribute.id);
+
         if (variantAttributeIds.has(attribute.id)) {
+          for (const value of values.filter(
+            (selectedValue) => selectedValue.attribute_id === attribute.id,
+          )) {
+            await client.query(
+              `INSERT INTO marketplace_product_attribute_assignment_values (
+                 product_id, attribute_id, attribute_value_id
+               )
+               VALUES ($1, $2, $3)
+               ON CONFLICT (product_id, attribute_id, attribute_value_id)
+               DO NOTHING`,
+              [productId, attribute.id, value.id],
+            );
+          }
           continue;
         }
 
-        const selection = incomingByAttribute.get(attribute.id);
+        const supportsCustomerSelection =
+          !attribute.variant_defining &&
+          ['SELECT', 'MULTI_SELECT'].includes(attribute.attribute_type);
+
+        const customerSelectable =
+          supportsCustomerSelection && (selection?.customerSelectable ?? true);
+
+        const customerSelectionRequired =
+          customerSelectable && (selection?.customerSelectionRequired ?? false);
 
         await client.query(
           `INSERT INTO marketplace_product_attribute_assignments (
-             product_id, category_id, attribute_id, text_value
+             product_id, category_id, attribute_id, text_value,
+             customer_selectable, customer_selection_required
            )
-           VALUES ($1, $2, $3, $4)
+           VALUES ($1, $2, $3, $4, $5, $6)
            ON CONFLICT (product_id, attribute_id)
-           DO UPDATE SET text_value = EXCLUDED.text_value`,
+           DO UPDATE SET
+             text_value = EXCLUDED.text_value,
+             customer_selectable = EXCLUDED.customer_selectable,
+             customer_selection_required = EXCLUDED.customer_selection_required`,
           [
             productId,
             product.category_id,
             attribute.id,
             selection?.value?.trim() || null,
+            customerSelectable,
+            customerSelectionRequired,
           ],
         );
 
@@ -308,6 +403,21 @@ export class MarketplaceProductAttributeService {
       if (!current.rows[0]) {
         throw new NotFoundException('Product attribute assignment not found');
       }
+
+      const variantUsage = await client.query<{ used: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1
+           FROM marketplace_product_variant_attribute_values
+           WHERE product_id = $1 AND attribute_id = $2
+         ) AS used`,
+        [productId, attributeId],
+      );
+      if (variantUsage.rows[0]?.used) {
+        throw new ConflictException(
+          'An attribute used by existing product variants cannot be removed. Remove or update the affected variants first.',
+        );
+      }
+
       await client.query(
         `DELETE FROM marketplace_product_attribute_assignments
          WHERE product_id = $1 AND attribute_id = $2`,
@@ -381,7 +491,7 @@ export class MarketplaceProductAttributeService {
     }
     const result = await client.query<SelectedAttributeRow>(
       `SELECT attribute.id, attribute.code, attribute.name,
-              attribute.attribute_type, attribute.enabled
+              attribute.attribute_type, attribute.variant_defining, attribute.enabled
        FROM marketplace_product_attributes attribute
        WHERE attribute.id = ANY($1::uuid[])
          AND attribute.category_id = $2
@@ -454,7 +564,7 @@ export class MarketplaceProductAttributeService {
     const result = await client.query<SelectedValueRow>(
       `SELECT id, attribute_id, code, value, enabled
        FROM marketplace_product_attribute_values
-       WHERE id = ANY($1::uuid[]) AND enabled = true
+       WHERE id = ANY($1::uuid[])
        ORDER BY id
        FOR SHARE`,
       [valueIds],
@@ -463,9 +573,9 @@ export class MarketplaceProductAttributeService {
     for (const selection of selections) {
       for (const valueId of selection.valueIds ?? []) {
         const value = valueById.get(valueId);
-        if (!value?.enabled || value.attribute_id !== selection.attributeId) {
+        if (!value || value.attribute_id !== selection.attributeId) {
           throw new BadRequestException(
-            'Every selected value must be enabled and belong to its selected attribute',
+            'Every selected value must exist and belong to its selected attribute',
           );
         }
       }
@@ -526,6 +636,11 @@ export class MarketplaceProductAttributeService {
       attribute_id: string;
       attribute_code: string;
       attribute_name: string;
+      attribute_type: 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'NUMBER' | 'BOOLEAN';
+      required: boolean;
+      variant_defining: boolean;
+      customer_selectable: boolean;
+      customer_selection_required: boolean;
       text_value: string | null;
       value_id: string;
       value_code: string;
@@ -534,6 +649,11 @@ export class MarketplaceProductAttributeService {
       `SELECT assignment.attribute_id,
               attribute.code AS attribute_code,
               attribute.name AS attribute_name,
+              attribute.attribute_type,
+              attribute.required,
+              attribute.variant_defining,
+              assignment.customer_selectable,
+              assignment.customer_selection_required,
               assignment.text_value,
               selected_value.attribute_value_id AS value_id,
               attribute_value.code AS value_code,
@@ -555,13 +675,19 @@ export class MarketplaceProductAttributeService {
     );
     const assignments = new Map<string, ProductAttributeAssignment>();
     for (const row of result.rows) {
-      const assignment = assignments.get(row.attribute_id) ?? {
-        attributeId: row.attribute_id,
-        code: row.attribute_code,
-        name: row.attribute_name,
-        textValue: row.text_value,
-        values: [],
-      };
+      const assignment: ProductAttributeAssignment =
+        assignments.get(row.attribute_id) ?? {
+          attributeId: row.attribute_id,
+          code: row.attribute_code,
+          name: row.attribute_name,
+          attributeType: row.attribute_type,
+          required: row.required,
+          variantDefining: row.variant_defining,
+          customerSelectable: row.customer_selectable,
+          customerSelectionRequired: row.customer_selection_required,
+          textValue: row.text_value,
+          values: [],
+        };
       if (row.value_id) {
         assignment.values.push({
           id: row.value_id,

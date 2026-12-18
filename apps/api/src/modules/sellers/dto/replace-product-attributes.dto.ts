@@ -6,12 +6,18 @@ import {
   IsString,
   IsUUID,
   MaxLength,
-  ValidateNested,
-} from 'class-validator';
+  ValidateNested, IsBoolean} from 'class-validator';
 
 export class ProductAttributeSelectionDto {
   @IsUUID()
   attributeId!: string;
+  @IsOptional()
+  @IsBoolean()
+  customerSelectable?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  customerSelectionRequired?: boolean;
 
   @IsOptional()
   @IsArray()

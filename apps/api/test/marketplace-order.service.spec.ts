@@ -36,6 +36,12 @@ describe('MarketplaceOrderService foundation', () => {
     product_description: 'Current product description',
     seller_name: 'Current store name',
     has_variants: false,
+    status: 'LIVE',
+    enabled: true,
+    onboarding_status: 'APPROVED',
+    kyc_status: 'VERIFIED',
+    risk_status: 'NORMAL',
+    category_enabled: true,
   };
   const order = {
     id: 'order-id',
@@ -43,6 +49,7 @@ describe('MarketplaceOrderService foundation', () => {
     status: 'DRAFT',
     currency: 'USD',
     subtotal_minor: '4500',
+    delivery_fee_minor: '0',
     total_minor: '4500',
     created_at: new Date('2026-10-03T00:00:00Z'),
     updated_at: new Date('2026-10-03T00:00:00Z'),
@@ -621,6 +628,7 @@ describe('MarketplaceOrderService foundation', () => {
   it('creates a simple-product draft order with customer and seller derived from trusted inputs/database', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [simplePricing] })
       .mockResolvedValueOnce({ rows: [order] })
       .mockResolvedValueOnce({ rows: [] });
@@ -656,15 +664,17 @@ describe('MarketplaceOrderService foundation', () => {
       'JOIN marketplace_sellers seller ON seller.id = product.seller_id',
     );
     expect(client.query.mock.calls[0]?.[1]).toEqual([product.id]);
-    expect(client.query.mock.calls[2]?.[0]).toContain(
+    expect(client.query.mock.calls[3]?.[0]).toContain(
       'INSERT INTO marketplace_orders',
     );
-    expect(client.query.mock.calls[2]?.[1]).toEqual([
+    expect(client.query.mock.calls[3]?.[1]).toEqual([
       'authenticated-customer-id',
       'USD',
       4500,
+      0,
+      4500,
     ]);
-    expect(client.query.mock.calls[3]?.[1]).toEqual([
+    expect(client.query.mock.calls[4]?.[1]).toEqual([
       order.id,
       product.id,
       null,
@@ -678,6 +688,8 @@ describe('MarketplaceOrderService foundation', () => {
       'Current store name',
       null,
       '[]',
+      '[]',
+      '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945',
     ]);
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -694,6 +706,7 @@ describe('MarketplaceOrderService foundation', () => {
       .mockResolvedValueOnce({
         rows: [{ ...product, has_variants: true }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [variantPricing] })
       .mockResolvedValueOnce({ rows: [variant] })
       .mockResolvedValueOnce({ rows: attributes })
@@ -714,12 +727,12 @@ describe('MarketplaceOrderService foundation', () => {
       sku: 'SKU-ORIGINAL',
       variantDescription: attributes,
     });
-    expect(client.query.mock.calls[2]?.[0]).toContain('FOR SHARE');
-    expect(client.query.mock.calls[2]?.[1]).toEqual([
+    expect(client.query.mock.calls[3]?.[0]).toContain('FOR SHARE');
+    expect(client.query.mock.calls[3]?.[1]).toEqual([
       product.id,
       variant.id,
     ]);
-    expect(client.query.mock.calls[5]?.[1]).toEqual([
+    expect(client.query.mock.calls[6]?.[1]).toEqual([
       order.id,
       product.id,
       variant.id,
@@ -733,12 +746,15 @@ describe('MarketplaceOrderService foundation', () => {
       'Current store name',
       'SKU-ORIGINAL',
       JSON.stringify(attributes),
+      '[]',
+      '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945',
     ]);
   });
 
   it('locks inventory and conditionally reserves it to prevent concurrent checkout overselling', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [simplePricing] })
       .mockResolvedValueOnce({ rows: [order] })
       .mockResolvedValueOnce({ rows: [] })
@@ -776,20 +792,20 @@ describe('MarketplaceOrderService foundation', () => {
         currency: 'USD',
       }],
     });
-    expect(client.query.mock.calls[3]?.[1]).toEqual([
+    expect(client.query.mock.calls[4]?.[1]).toEqual([
       'PENDING_PAYMENT',
       order.id,
     ]);
-    expect(client.query.mock.calls[5]?.[0]).toContain('FOR UPDATE');
-    expect(client.query.mock.calls[6]?.[0]).toContain(
+    expect(client.query.mock.calls[6]?.[0]).toContain('FOR UPDATE');
+    expect(client.query.mock.calls[7]?.[0]).toContain(
       'on_hand_quantity - reserved_quantity >= $1',
     );
-    expect(client.query.mock.calls[6]?.[0]).toContain('RETURNING id');
-    expect(client.query.mock.calls[6]?.[1]).toEqual([3, 'inventory-id']);
-    expect(client.query.mock.calls[7]?.[0]).toContain(
+    expect(client.query.mock.calls[7]?.[0]).toContain('RETURNING id');
+    expect(client.query.mock.calls[7]?.[1]).toEqual([3, 'inventory-id']);
+    expect(client.query.mock.calls[8]?.[0]).toContain(
       'marketplace_order_inventory_reservations',
     );
-    expect(client.query.mock.calls[7]?.[1]).toEqual([
+    expect(client.query.mock.calls[8]?.[1]).toEqual([
       order.id,
       'order-item-id',
       'inventory-id',
@@ -807,6 +823,7 @@ describe('MarketplaceOrderService foundation', () => {
   it('rejects missing or insufficient inventory without recording an order reservation', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [simplePricing] })
       .mockResolvedValueOnce({ rows: [order] })
       .mockResolvedValueOnce({ rows: [] })
@@ -827,7 +844,7 @@ describe('MarketplaceOrderService foundation', () => {
       ),
     ).rejects.toThrow(ConflictException);
 
-    expect(client.query).toHaveBeenCalledTimes(6);
+    expect(client.query).toHaveBeenCalledTimes(7);
     expect(client.query.mock.calls.some(([query]) =>
       String(query).includes('INSERT INTO marketplace_order_inventory_reservations'),
     )).toBe(false);
@@ -836,6 +853,7 @@ describe('MarketplaceOrderService foundation', () => {
   it('rejects checkout when inventory has not been configured', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [simplePricing] })
       .mockResolvedValueOnce({ rows: [order] })
       .mockResolvedValueOnce({ rows: [] })
@@ -849,7 +867,7 @@ describe('MarketplaceOrderService foundation', () => {
         [{ productId: product.id, quantity: 1 }],
       ),
     ).rejects.toThrow(ConflictException);
-    expect(client.query).toHaveBeenCalledTimes(6);
+    expect(client.query).toHaveBeenCalledTimes(7);
   });
 
   it('does not return a pending order to a different customer', async () => {
@@ -874,9 +892,8 @@ describe('MarketplaceOrderService foundation', () => {
   it('rejects a product which became disabled before checkout', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
-      .mockResolvedValueOnce({
-        rows: [{ ...simplePricing, enabled: false }],
-      });
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ ...simplePricing, enabled: false }] });
 
     await expect(
       service.createPendingPaymentOrder(
@@ -885,15 +902,14 @@ describe('MarketplaceOrderService foundation', () => {
         [{ productId: product.id, quantity: 1 }],
       ),
     ).rejects.toThrow(ConflictException);
-    expect(client.query).toHaveBeenCalledTimes(2);
+    expect(client.query).toHaveBeenCalledTimes(3);
   });
 
   it('rejects a product which is no longer live during checkout', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
-      .mockResolvedValueOnce({
-        rows: [{ ...simplePricing, status: 'DRAFT' }],
-      });
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ ...simplePricing, status: 'DRAFT' }] });
 
     await expect(
       service.createPendingPaymentOrder(
@@ -902,7 +918,7 @@ describe('MarketplaceOrderService foundation', () => {
         [{ productId: product.id, quantity: 1 }],
       ),
     ).rejects.toThrow(ConflictException);
-    expect(client.query).toHaveBeenCalledTimes(2);
+    expect(client.query).toHaveBeenCalledTimes(3);
   });
 
   it('rejects missing and disabled variants during checkout', async () => {
@@ -950,6 +966,7 @@ describe('MarketplaceOrderService foundation', () => {
       .mockResolvedValueOnce({
         rows: [{ ...product, has_variants: true }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [variantPricing] })
       .mockResolvedValueOnce({ rows: [variant] })
       .mockResolvedValueOnce({ rows: attributes })
@@ -979,11 +996,11 @@ describe('MarketplaceOrderService foundation', () => {
       unitPriceMinor: 1500,
       lineTotalMinor: 3000,
     });
-    expect(client.query.mock.calls[7]?.[1]).toEqual([
+    expect(client.query.mock.calls[8]?.[1]).toEqual([
       product.id,
       variant.id,
     ]);
-    expect(client.query.mock.calls[9]?.[1]).toEqual([
+    expect(client.query.mock.calls[10]?.[1]).toEqual([
       order.id,
       'variant-order-item-id',
       'variant-inventory-id',
@@ -1033,6 +1050,7 @@ describe('MarketplaceOrderService foundation', () => {
   it('rejects a variant product when the selected variant is omitted', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [{ ...product, has_variants: true }] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [variantPricing] });
 
     await expect(
@@ -1041,7 +1059,7 @@ describe('MarketplaceOrderService foundation', () => {
         quantity: 1,
       }]),
     ).rejects.toThrow(BadRequestException);
-    expect(client.query).toHaveBeenCalledTimes(2);
+    expect(client.query).toHaveBeenCalledTimes(3);
   });
 
   it('rejects an invalid variant/product combination', async () => {
@@ -1095,8 +1113,10 @@ describe('MarketplaceOrderService foundation', () => {
   it('rejects mixed currencies within one order', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [simplePricing] })
       .mockResolvedValueOnce({ rows: [{ ...product, id: 'product-2' }] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{ ...simplePricing, id: 'product-2', currency: 'NGN' }],
       });
@@ -1141,6 +1161,7 @@ describe('MarketplaceOrderService foundation', () => {
       .mockResolvedValueOnce({
         rows: [{ ...product, has_variants: true }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [variantPricing] })
       .mockResolvedValueOnce({ rows: [variant] })
       .mockResolvedValueOnce({ rows: attributes })
@@ -1162,6 +1183,7 @@ describe('MarketplaceOrderService foundation', () => {
   it('derives seller ownership and snapshots from current database records rather than client seller data', async () => {
     client.query
       .mockResolvedValueOnce({ rows: [product] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [simplePricing] })
       .mockResolvedValueOnce({ rows: [order] })
       .mockResolvedValueOnce({ rows: [] });
@@ -1174,11 +1196,11 @@ describe('MarketplaceOrderService foundation', () => {
       sellerId: 'attacker-supplied-seller',
     } as never]);
 
-    expect(client.query.mock.calls[3]?.[1]?.[3]).toBe(
+    expect(client.query.mock.calls[4]?.[1]?.[3]).toBe(
       'seller-derived-from-product',
     );
-    expect(client.query.mock.calls[3]?.[1]?.[5]).toBe(1500);
-    expect(client.query.mock.calls[3]?.[1]?.[7]).toBe('USD');
-    expect(client.query.mock.calls[3]?.[1]).toContain('Current product name');
+    expect(client.query.mock.calls[4]?.[1]?.[5]).toBe(1500);
+    expect(client.query.mock.calls[4]?.[1]?.[7]).toBe('USD');
+    expect(client.query.mock.calls[4]?.[1]).toContain('Current product name');
   });
 });

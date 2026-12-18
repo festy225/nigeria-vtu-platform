@@ -17,7 +17,7 @@ import { priceInputToMinorUnits } from '@/lib/seller-products';
 import { flattenMarketplaceCategories } from '@/lib/marketplace-categories';
 import {
   generateProductVariantCombinations,
-  MAX_PRODUCT_VARIANTS,
+  iterateProductVariantCombinations,
   variantCombinationKey,
 } from '@/lib/marketplace-product-variants';
 import {
@@ -65,6 +65,9 @@ export default function EditSellerProductPage({
   const [attributesLoading, setAttributesLoading] = useState(true);
   const [attributeSelections, setAttributeSelections] = useState<Record<string, string[]>>({});
   const [attributeTextValues, setAttributeTextValues] = useState<Record<string, string>>({});
+  const [customerSelectionSettings, setCustomerSelectionSettings] = useState<
+    Record<string, { customerSelectable: boolean; customerSelectionRequired: boolean }>
+  >({});
   const [variants, setVariants] = useState<SellerProductVariant[]>([]);
   const [variantsLoading, setVariantsLoading] = useState(true);
   const [inventory, setInventory] = useState<SellerProductInventory | null>(null);
@@ -96,6 +99,9 @@ export default function EditSellerProductPage({
   }>>({});
   const [bulkVariantPrice, setBulkVariantPrice] = useState('');
   const [bulkVariantStock, setBulkVariantStock] = useState('0');
+  const [appliedBulkVariantPrice, setAppliedBulkVariantPrice] = useState<string | null>(null);
+  const [appliedBulkVariantStock, setAppliedBulkVariantStock] = useState<string | null>(null);
+  const [variantPage, setVariantPage] = useState(0);
   const [sellerApplication, setSellerApplication] = useState<SellerApplication | null>(null);
   const [savingCombinations, setSavingCombinations] = useState(false);
   const [error, setError] = useState('');
@@ -103,9 +109,7 @@ export default function EditSellerProductPage({
 
   const canUseBulkVariantControls =
     sellerApplication?.onboarding_status === 'APPROVED' &&
-    sellerApplication?.kyc_status === 'VERIFIED' &&
-    (sellerApplication.seller_type === 'WHOLESALER' ||
-      sellerApplication.seller_type === 'DISTRIBUTOR');
+    sellerApplication?.kyc_status === 'VERIFIED';
 
   useEffect(() => {
     let active = true;
@@ -186,6 +190,15 @@ export default function EditSellerProductPage({
         setAttributes(options);
         const assigned = assignmentSelections(assignments, options);
         setAttributeSelections(assigned);
+        setCustomerSelectionSettings(Object.fromEntries(
+          assignments.map((assignment) => [
+            assignment.attributeId,
+            {
+              customerSelectable: assignment.customerSelectable ?? true,
+              customerSelectionRequired: assignment.customerSelectionRequired ?? false,
+            },
+          ]),
+        ));
         setAttributeTextValues(Object.fromEntries(
           assignments
             .filter((assignment) => assignment.textValue)
@@ -296,11 +309,12 @@ export default function EditSellerProductPage({
     [attributes, attributeSelections],
   );
   const variantGeneration = useMemo(
-    () => generateProductVariantCombinations(attributes, attributeSelections),
-    [attributes, attributeSelections],
+    () => generateProductVariantCombinations(attributes, attributeSelections, variantPage),
+    [attributes, attributeSelections, variantPage],
   );
 
   function updateAttributeSelection(attributeId: string, valueIds: string[], value: string) {
+    setVariantPage(0);
     setAttributeSelections((current) => {
       const next = { ...current };
       if (valueIds.length) next[attributeId] = valueIds;
@@ -364,6 +378,15 @@ export default function EditSellerProductPage({
         .map((attribute) => ({
           attributeId: attribute.id,
           valueIds: attributeSelections[attribute.id] ?? [],
+          customerSelectable:
+            !attribute.variant_defining &&
+            ['SELECT', 'MULTI_SELECT'].includes(attribute.attribute_type) &&
+            (customerSelectionSettings[attribute.id]?.customerSelectable ?? true),
+          customerSelectionRequired:
+            !attribute.variant_defining &&
+            ['SELECT', 'MULTI_SELECT'].includes(attribute.attribute_type) &&
+            (customerSelectionSettings[attribute.id]?.customerSelectable ?? true) &&
+            (customerSelectionSettings[attribute.id]?.customerSelectionRequired ?? false),
           ...(attribute.attribute_type === 'TEXT' ||
           attribute.attribute_type === 'NUMBER' ||
           attribute.attribute_type === 'BOOLEAN'
@@ -373,6 +396,15 @@ export default function EditSellerProductPage({
         .filter((attribute) => attribute.valueIds.length > 0 || attribute.value?.trim());
       const result = await api.replaceSellerProductAttributes(productId, selection);
       setAttributeSelections(assignmentSelections(result, attributes));
+      setCustomerSelectionSettings(Object.fromEntries(
+        result.map((assignment) => [
+          assignment.attributeId,
+          {
+            customerSelectable: assignment.customerSelectable ?? true,
+            customerSelectionRequired: assignment.customerSelectionRequired ?? false,
+          },
+        ]),
+      ));
       setAttributesDirty(false);
       setNotice('Configured attributes saved.');
     } catch (reason) {
@@ -384,23 +416,29 @@ export default function EditSellerProductPage({
 
   function getGeneratedVariantDraft(
     combination: { key: string },
-    index: number,
+    index: bigint,
+    existingVariant?: SellerProductVariant | null,
   ) {
     const saved = generatedVariantDrafts[combination.key];
     if (saved) return saved;
-    const existing = variants.find(
-      (variant) =>
-        variantCombinationKey(variant.attributeValues) === combination.key,
-    );
+
+    const existing = existingVariant === undefined
+      ? variants.find((variant) => variantCombinationKey(variant.attributeValues) === combination.key)
+      : existingVariant;
+
     return {
-      sku: existing?.sku ?? `${productId.slice(0, 8)}-${String(index + 1).padStart(3, '0')}`,
-      price: existing
-        ? minorUnitsToInput(existing.priceMinor)
-        : minorUnitsToInput(product?.price_minor ?? null),
+      sku: existing?.sku ?? `${productId.slice(0, 8)}-${(index + 1n).toString().padStart(3, '0')}`,
+      price: appliedBulkVariantPrice !== null
+        ? appliedBulkVariantPrice
+        : existing
+          ? minorUnitsToInput(existing.priceMinor)
+          : minorUnitsToInput(product?.price_minor ?? null),
       currency: existing?.currency ?? currency,
-      stock: existing
-        ? stockInputs[existing.id] ?? '0'
-        : bulkVariantStock,
+      stock: appliedBulkVariantStock !== null
+        ? appliedBulkVariantStock
+        : existing
+          ? stockInputs[existing.id] ?? '0'
+          : '0',
       imageMediaId: existing?.imageMediaId ?? '',
       include: existing?.enabled ?? true,
     };
@@ -408,7 +446,7 @@ export default function EditSellerProductPage({
 
   function updateGeneratedVariantDraft(
     key: string,
-    index: number,
+    index: bigint,
     update: Partial<ReturnType<typeof getGeneratedVariantDraft>>,
   ) {
     setGeneratedVariantDrafts((current) => ({
@@ -421,19 +459,23 @@ export default function EditSellerProductPage({
   }
 
   function applyBulkVariantValues() {
-    setGeneratedVariantDrafts((current) => {
-      const next = { ...current };
-      variantGeneration.combinations.forEach((combination, index) => {
-        const draft = next[combination.key] ??
-          getGeneratedVariantDraft(combination, index);
-        next[combination.key] = {
-          ...draft,
-          ...(bulkVariantPrice.trim() ? { price: bulkVariantPrice } : {}),
-          stock: bulkVariantStock,
-        };
-      });
-      return next;
-    });
+    if (bulkVariantPrice.trim()) {
+      setAppliedBulkVariantPrice(bulkVariantPrice);
+    }
+    setAppliedBulkVariantStock(bulkVariantStock);
+
+    setGeneratedVariantDrafts((current) =>
+      Object.fromEntries(
+        Object.entries(current).map(([key, draft]) => [
+          key,
+          {
+            ...draft,
+            ...(bulkVariantPrice.trim() ? { price: bulkVariantPrice } : {}),
+            stock: bulkVariantStock,
+          },
+        ]),
+      ),
+    );
   }
 
   async function saveGeneratedCombinations() {
@@ -441,30 +483,36 @@ export default function EditSellerProductPage({
       setError('Save configured product attributes before generating variants.');
       return;
     }
-    if (variantGeneration.exceedsLimit) {
-      setError(`Reduce selected values to no more than ${MAX_PRODUCT_VARIANTS} combinations.`);
-      return;
-    }
 
-    const rows = variantGeneration.combinations.map((combination, index) => ({
-      combination,
-      draft: getGeneratedVariantDraft(combination, index),
-      existing: variants.find(
-        (variant) =>
-          variantCombinationKey(variant.attributeValues) === combination.key,
-      ),
-    }));
-    const includedRows = rows.filter(({ draft }) => draft.include);
-    const skus = includedRows.map(({ draft }) => draft.sku.trim().toLowerCase());
-    if (new Set(skus).size !== skus.length) {
-      setError('Each generated variant must have a unique SKU.');
-      return;
-    }
-    for (const { draft } of includedRows) {
-      if (!draft.sku.trim() || priceInputToMinorUnits(draft.price) === null) {
+    const existingByKey = new Map(
+      variants.map((variant) => [
+        variantCombinationKey(variant.attributeValues),
+        variant,
+      ]),
+    );
+
+    // Validate every included combination before making any API changes.
+    const seenSkus = new Set<string>();
+    let validationIndex = 0n;
+
+    for (const combination of iterateProductVariantCombinations(attributes, attributeSelections)) {
+      const existing = existingByKey.get(combination.key);
+      const draft = getGeneratedVariantDraft(combination, validationIndex, existing);
+      validationIndex += 1n;
+
+      if (!draft.include) continue;
+
+      const normalizedSku = draft.sku.trim().toLowerCase();
+      if (!normalizedSku || priceInputToMinorUnits(draft.price) === null) {
         setError('Enter a unique SKU and valid price for every included variant.');
         return;
       }
+      if (seenSkus.has(normalizedSku)) {
+        setError('Each generated variant must have a unique SKU.');
+        return;
+      }
+      seenSkus.add(normalizedSku);
+
       const stock = Number(draft.stock);
       if (!Number.isSafeInteger(stock) || stock < 0 || stock > 2147483647) {
         setError('Variant stock must be a non-negative whole number within the supported limit.');
@@ -476,8 +524,15 @@ export default function EditSellerProductPage({
     setError('');
     setNotice('');
     let updatedVariants = [...variants];
+
     try {
-      for (const { combination, draft, existing } of rows) {
+      let saveIndex = 0n;
+
+      for (const combination of iterateProductVariantCombinations(attributes, attributeSelections)) {
+        const existing = existingByKey.get(combination.key);
+        const draft = getGeneratedVariantDraft(combination, saveIndex, existing);
+        saveIndex += 1n;
+
         if (!draft.include) {
           if (existing?.enabled) {
             const disabled = await api.updateSellerProductVariant(
@@ -497,6 +552,7 @@ export default function EditSellerProductPage({
         if (priceMinor === null) {
           throw new Error(`Invalid price for variant ${draft.sku}.`);
         }
+
         const payload = {
           sku: draft.sku.trim(),
           priceMinor,
@@ -505,19 +561,23 @@ export default function EditSellerProductPage({
           imageMediaId: draft.imageMediaId || null,
           attributeValues: combination.attributeValues,
         };
+
         const savedVariant = existing
           ? await api.updateSellerProductVariant(productId, existing.id, payload)
           : await api.createSellerProductVariant(productId, payload);
+
         const savedInventory = await api.setSellerVariantInventory(
           productId,
           savedVariant.id,
           Number(draft.stock),
         );
+
         updatedVariants = existing
           ? updatedVariants.map((variant) =>
               variant.id === savedVariant.id ? savedVariant : variant,
             )
           : [...updatedVariants, savedVariant];
+
         setVariants(updatedVariants);
         setVariantInventory((current) => ({
           ...current,
@@ -528,6 +588,7 @@ export default function EditSellerProductPage({
           [savedVariant.id]: String(savedInventory.onHandQuantity),
         }));
       }
+
       const updatedProduct = await api.getSellerProduct(productId);
       setProduct(updatedProduct);
       setPrice(minorUnitsToInput(updatedProduct.price_minor));
@@ -538,6 +599,7 @@ export default function EditSellerProductPage({
       setSavingCombinations(false);
     }
   }
+
 
   async function addVariant(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -858,15 +920,80 @@ export default function EditSellerProductPage({
         ) : attributes.length === 0 ? (
           <p className="rounded-md bg-slate-50 p-3 text-sm text-slate-600">No attributes are configured for this category.</p>
         ) : (
+          <>
           <SellerProductAttributeFields
             attributes={attributes}
             valueIds={attributeSelections}
             values={attributeTextValues}
             onChange={updateAttributeSelection}
-            disabledAttributeIds={hasVariants
-              ? attributes.filter((attribute) => attribute.variant_defining).map((attribute) => attribute.id)
-              : []}
+            disabledAttributeIds={[]}
           />
+          <div className="space-y-3 rounded-md border border-slate-200 bg-slate-50 p-4">
+            <div>
+              <h3 className="text-sm font-semibold text-[#08205B]">Customer purchase options</h3>
+              <p className="mt-1 text-xs text-slate-600">
+                Choose which configured specifications customers can select when purchasing this product.
+                Other specifications remain visible as product information.
+              </p>
+            </div>
+            {attributes
+              .filter((attribute) =>
+                !attribute.variant_defining &&
+                ['SELECT', 'MULTI_SELECT'].includes(attribute.attribute_type) &&
+                (attributeSelections[attribute.id]?.length ?? 0) > 0
+              )
+              .map((attribute) => {
+                const settings = customerSelectionSettings[attribute.id] ?? {
+                  customerSelectable: true,
+                  customerSelectionRequired: false,
+                };
+
+                return (
+                  <div key={attribute.id} className="rounded-md border border-slate-200 bg-white p-3">
+                    <p className="mb-2 text-sm font-semibold text-slate-800">{attribute.name}</p>
+                    <label className="flex items-center gap-2 text-sm text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={settings.customerSelectable}
+                        onChange={(event) => {
+                          const customerSelectable = event.target.checked;
+                          setCustomerSelectionSettings((current) => ({
+                            ...current,
+                            [attribute.id]: {
+                              customerSelectable,
+                              customerSelectionRequired: customerSelectable
+                                ? (current[attribute.id]?.customerSelectionRequired ?? false)
+                                : false,
+                            },
+                          }));
+                          setAttributesDirty(true);
+                        }}
+                      />
+                      Let customers choose this specification
+                    </label>
+                    <label className="mt-2 flex items-center gap-2 text-sm text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={settings.customerSelectionRequired}
+                        disabled={!settings.customerSelectable}
+                        onChange={(event) => {
+                          setCustomerSelectionSettings((current) => ({
+                            ...current,
+                            [attribute.id]: {
+                              customerSelectable: true,
+                              customerSelectionRequired: event.target.checked,
+                            },
+                          }));
+                          setAttributesDirty(true);
+                        }}
+                      />
+                      Require customer selection
+                    </label>
+                  </div>
+                );
+              })}
+          </div>
+          </>
         )}
         <button type="button" onClick={saveAttributes} disabled={savingAttributes || attributes.length === 0} className="rounded-md border border-[#08205B] px-4 py-2 text-sm font-semibold text-[#08205B] disabled:opacity-50">
           {savingAttributes ? 'Saving attributes...' : 'Save configured attributes'}
@@ -882,11 +1009,7 @@ export default function EditSellerProductPage({
         </div>
         {attributesLoading || variantsLoading ? (
           <p role="status" className="text-sm text-slate-500">Loading variant configuration...</p>
-        ) : variantGeneration.exceedsLimit ? (
-          <p role="alert" className="text-sm text-red-700">
-            Reduce selected values to generate no more than {MAX_PRODUCT_VARIANTS} combinations.
-          </p>
-        ) : variantGeneration.combinations.length ? (
+        ) : variantGeneration.totalCount > 0n ? (
           <>
 {canUseBulkVariantControls && (
             <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
@@ -901,9 +1024,35 @@ export default function EditSellerProductPage({
               <button type="button" onClick={applyBulkVariantValues} className="self-end rounded-md border border-[#08205B] px-3 py-2 text-xs font-semibold text-[#08205B]">Apply to all</button>
             </div>
             )}
+            <p className="text-xs text-slate-500">
+              Showing {(variantGeneration.startIndex + 1n).toString()}–{(variantGeneration.startIndex + BigInt(variantGeneration.combinations.length)).toString()}
+              {' '}of {variantGeneration.totalCount.toString()} combinations.
+            </p>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={variantPage === 0}
+                onClick={() => setVariantPage((current) => Math.max(0, current - 1))}
+                className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="text-xs text-slate-600">
+                Page {variantPage + 1} of {variantGeneration.pageCount.toString()}
+              </span>
+              <button
+                type="button"
+                disabled={BigInt(variantPage + 1) >= variantGeneration.pageCount}
+                onClick={() => setVariantPage((current) => current + 1)}
+                className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
             <div className="space-y-3">
               {variantGeneration.combinations.map((combination, index) => {
-                const draft = getGeneratedVariantDraft(combination, index);
+                const globalIndex = variantGeneration.startIndex + BigInt(index);
+                const draft = getGeneratedVariantDraft(combination, globalIndex);
                 const label = combination.attributeValues.map((selection) => {
                   const attribute = attributes.find((item) => item.id === selection.attributeId);
                   const value = attribute?.values.find((item) => item.id === selection.valueId);
@@ -912,17 +1061,17 @@ export default function EditSellerProductPage({
                 return (
                   <div key={combination.key} className="grid gap-3 rounded-md border border-slate-200 p-3 sm:grid-cols-2 lg:grid-cols-[minmax(12rem,1.4fr)_1fr_7rem_7rem_1fr_auto]">
                     <label className="flex items-start gap-2 text-xs font-semibold text-slate-700">
-                      <input type="checkbox" checked={draft.include} onChange={(event) => updateGeneratedVariantDraft(combination.key, index, { include: event.target.checked })} />
+                      <input type="checkbox" checked={draft.include} onChange={(event) => updateGeneratedVariantDraft(combination.key, globalIndex, { include: event.target.checked })} />
                       <span>{label}</span>
                     </label>
-                    <label className="text-xs font-semibold text-slate-600">SKU<input value={draft.sku} onChange={(event) => updateGeneratedVariantDraft(combination.key, index, { sku: event.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm font-normal" /></label>
-                    <label className="text-xs font-semibold text-slate-600">Price<input type="number" min="0" step="0.01" value={draft.price} onChange={(event) => updateGeneratedVariantDraft(combination.key, index, { price: event.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm font-normal" /></label>
-                    <label className="text-xs font-semibold text-slate-600">Currency<select value={draft.currency} onChange={(event) => setGeneratedVariantDrafts((current) => ({ ...current, [combination.key]: { ...getGeneratedVariantDraft(combination, index), ...current[combination.key], currency: event.target.value as Currency } }))} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-sm font-normal"><option value="NGN">NGN</option><option value="USD">USD</option></select></label>
-                    <label className="text-xs font-semibold text-slate-600">Stock<input type="number" min="0" step="1" value={draft.stock} onChange={(event) => updateGeneratedVariantDraft(combination.key, index, { stock: event.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm font-normal" /></label>
+                    <label className="text-xs font-semibold text-slate-600">SKU<input value={draft.sku} onChange={(event) => updateGeneratedVariantDraft(combination.key, globalIndex, { sku: event.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm font-normal" /></label>
+                    <label className="text-xs font-semibold text-slate-600">Price<input type="number" min="0" step="0.01" value={draft.price} onChange={(event) => updateGeneratedVariantDraft(combination.key, globalIndex, { price: event.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm font-normal" /></label>
+                    <label className="text-xs font-semibold text-slate-600">Currency<select value={draft.currency} onChange={(event) => setGeneratedVariantDrafts((current) => ({ ...current, [combination.key]: { ...getGeneratedVariantDraft(combination, globalIndex), ...current[combination.key], currency: event.target.value as Currency } }))} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-sm font-normal"><option value="NGN">NGN</option><option value="USD">USD</option></select></label>
+                    <label className="text-xs font-semibold text-slate-600">Stock<input type="number" min="0" step="1" value={draft.stock} onChange={(event) => updateGeneratedVariantDraft(combination.key, globalIndex, { stock: event.target.value })} className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 text-sm font-normal" /></label>
                     <span className="self-center text-xs text-slate-500">{draft.include ? 'Available' : 'Unavailable'}</span>
                     <label className="text-xs font-semibold text-slate-600 sm:col-span-2 lg:col-span-6">
                       Variant image <span className="font-normal">(optional)</span>
-                      <select value={draft.imageMediaId} onChange={(event) => updateGeneratedVariantDraft(combination.key, index, { imageMediaId: event.target.value })} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
+                      <select value={draft.imageMediaId} onChange={(event) => updateGeneratedVariantDraft(combination.key, globalIndex, { imageMediaId: event.target.value })} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal">
                         <option value="">Use primary product image</option>
                         {media.filter((item) => item.mediaType === 'IMAGE').map((item) => <option key={item.id} value={item.id}>{item.altText || item.mimeType} · {item.id.slice(0, 8)}</option>)}
                       </select>

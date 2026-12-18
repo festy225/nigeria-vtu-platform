@@ -1,15 +1,27 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { LogisticsProvider } from '../interfaces/logistics-provider.interface';
-import { MockLogisticsProviderAdapter } from './mock-logistics-provider.adapter';
+
+export const LOGISTICS_PROVIDER_ADAPTERS = Symbol(
+  'LOGISTICS_PROVIDER_ADAPTERS',
+);
 
 @Injectable()
 export class LogisticsProviderAdapterResolver {
   private readonly adapters: Map<string, LogisticsProvider>;
 
-  constructor(mockLogisticsProvider: MockLogisticsProviderAdapter) {
-    this.adapters = new Map<string, LogisticsProvider>([
-      [mockLogisticsProvider.name, mockLogisticsProvider],
-    ]);
+  constructor(
+    @Inject(LOGISTICS_PROVIDER_ADAPTERS)
+    adapters: LogisticsProvider[] = [],
+  ) {
+    this.adapters = new Map<string, LogisticsProvider>();
+
+    for (const adapter of adapters) {
+      if (adapter.runtimeMode !== 'production') {
+        continue;
+      }
+
+      this.adapters.set(adapter.name, adapter);
+    }
   }
 
   resolve(adapterKey: string | null): LogisticsProvider {

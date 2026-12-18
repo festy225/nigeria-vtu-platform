@@ -17,7 +17,11 @@ describe('generateProductVariantCombinations', () => {
       },
     );
 
-    expect(result.exceedsLimit).toBe(false);
+    expect(result.totalCount).toBe(4n);
+    expect(result.pageCount).toBe(1n);
+    expect(result.pageIndex).toBe(0);
+    expect(result.pageSize).toBe(50);
+    expect(result.startIndex).toBe(0n);
     expect(result.combinations).toHaveLength(4);
     expect(new Set(result.combinations.map(({ key }) => key)).size).toBe(4);
     expect(result.combinations.map(({ attributeValues }) => attributeValues)).toEqual([

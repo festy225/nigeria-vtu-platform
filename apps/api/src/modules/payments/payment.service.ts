@@ -755,6 +755,105 @@ if (response.status !== 'PENDING') {
     };
   }
 
+  async verifyMarketplaceOrderPayment(userId: string, orderId: string) {
+    return this.db.withTransaction(async (client) => {
+      const order = await this.lockMarketplaceOrder(client, userId, orderId);
+      const payment = await this.findMarketplacePaymentForOrder(
+        client,
+        orderId,
+        userId,
+      );
+      if (!payment) {
+        throw new NotFoundException('Marketplace payment not found');
+      }
+      if (
+        payment.payment_state === 'SUCCESSFUL' ||
+        payment.payment_state === 'FAILED' ||
+        payment.payment_state === 'CANCELLED'
+      ) {
+        return this.getMarketplaceOrderPaymentStatus(userId, orderId);
+      }
+
+      this.validateMarketplaceOrderForPayment(order);
+      if (
+        !payment.payment_provider_configuration_id ||
+        !payment.payment_provider_name ||
+        !payment.payment_provider_reference
+      ) {
+        throw new ConflictException(
+        'Marketplace payment has not been initialized with a provider',
+        );
+      }
+
+      const registration =
+        await this.providers.getProviderRegistrationByConfigurationId(
+        payment.payment_provider_configuration_id,
+        );
+      const verification = await registration.provider.verifyPayment({
+        paymentReference: payment.payment_reference,
+        providerReference:
+        payment.payment_provider_reference ??
+        payment.payment_reference,
+        amountMinor: Number(payment.payment_amount_minor),
+        currency: payment.payment_currency,
+        providerConfiguration: {
+        id: registration.configuration.id,
+        config: registration.configuration.config,
+        credentials: await this.providerSecretResolver.resolveAsync(
+          registration.configuration.secretRef,
+        ),
+        },
+      });
+
+      if (verification.status === 'SUCCESS') {
+        const settlementPayment: PaymentSettlementRow = {
+        payment_id: payment.payment_id,
+        payment_reference: payment.payment_reference,
+        payment_user_id: payment.payment_user_id,
+        payment_amount_minor: payment.payment_amount_minor,
+        payment_currency: payment.payment_currency,
+        payment_state: payment.payment_state,
+        payment_purpose: 'MARKETPLACE_ORDER',
+        membership_program_id: null,
+        provider_configuration_id:
+          payment.payment_provider_configuration_id,
+        payment_provider_name: payment.payment_provider_name,
+        payment_provider_reference: verification.providerReference,
+        deposit_id: null,
+        marketplace_order_id: orderId,
+        };
+        await this.settleMarketplacePayment(
+        client,
+        settlementPayment,
+        verification.providerReference,
+        verification.rawPayload,
+        );
+      } else if (verification.status === 'FAILED') {
+        await this.releaseFailedMarketplaceOrder(
+          client,
+          payment.payment_user_id,
+          orderId,
+        );
+
+        await client.query(
+          `UPDATE payments
+           SET state = 'FAILED',
+               provider_status = 'FAILED',
+               provider_metadata = $1
+           WHERE id = $2
+             AND purpose = 'MARKETPLACE_ORDER'
+             AND state = 'PENDING'`,
+          [
+            JSON.stringify(verification.rawPayload),
+            payment.payment_id,
+          ],
+        );
+      }
+
+      return this.getMarketplaceOrderPaymentStatus(userId, orderId);
+    });
+  }
+
   async createMarketplacePaymentIntent(
     userId: string,
     customerEmail: string | null,
@@ -774,6 +873,7 @@ if (response.status !== 'PENDING') {
       );
       this.validateMarketplaceOrderForPayment(order);
       await this.requireAvailableMarketplaceOrderProducts(client, order.id);
+      await this.requireCompleteMarketplaceDeliverySelections(client, order.id);
 
       const existing = await this.findMarketplacePaymentForOrder(
         client,
@@ -783,7 +883,34 @@ if (response.status !== 'PENDING') {
     });
 
     if (preflight.existing) {
-      return this.toReusableMarketplacePayment(preflight.existing);
+      if (
+        preflight.existing.payment_state === 'PENDING' &&
+        preflight.existing.payment_provider_status === 'PENDING' &&
+        preflight.existing.payment_provider_checkout_url
+      ) {
+        return this.toReusableMarketplacePayment(preflight.existing);
+      }
+      if (
+        preflight.existing.payment_state === 'PENDING' &&
+        ['FAILED', 'CANCELLED', 'UNKNOWN'].includes(
+          String(preflight.existing.payment_provider_status),
+        )
+      ) {
+        // Continue below and safely reset this existing payment for reinitialization.
+      } else if (
+        preflight.existing.payment_state === 'FAILED' ||
+        preflight.existing.payment_state === 'CANCELLED'
+      ) {
+        // Continue below and safely reset this existing payment for reinitialization.
+      } else if (preflight.existing.payment_state === 'SUCCESSFUL') {
+        throw new ConflictException(
+          'Marketplace payment has already been completed',
+        );
+      } else {
+        throw new ConflictException(
+          'A marketplace payment already exists and cannot be safely reused',
+        );
+      }
     }
 
     const providerRegistration =
@@ -796,13 +923,60 @@ if (response.status !== 'PENDING') {
       );
       this.validateMarketplaceOrderForPayment(order);
       await this.requireAvailableMarketplaceOrderProducts(client, order.id);
+      await this.requireCompleteMarketplaceDeliverySelections(client, order.id);
 
       const existing = await this.findMarketplacePaymentForOrder(
         client,
         order.id,
       );
       if (existing) {
-        return { row: existing, created: false };
+        if (
+          existing.payment_state === 'PENDING' &&
+          existing.payment_provider_status === 'PENDING' &&
+          existing.payment_provider_checkout_url
+        ) {
+          return { row: existing, created: false };
+        }
+        if (
+          existing.payment_state === 'SUCCESSFUL'
+        ) {
+          throw new ConflictException(
+            'Marketplace payment has already been completed',
+          );
+        }
+
+        const reset = await client.query<MarketplacePaymentRow>(
+          `UPDATE payments
+           SET state = 'PENDING',
+               provider_status = 'INITIALIZING',
+               provider_name = NULL,
+               provider_reference = NULL,
+               provider_checkout_url = NULL,
+               provider_metadata = NULL
+           WHERE id = $1
+             AND purpose = 'MARKETPLACE_ORDER'
+             AND marketplace_order_id = $2
+           RETURNING
+             id payment_id,
+             reference payment_reference,
+             user_id payment_user_id,
+             amount_minor payment_amount_minor,
+             currency payment_currency,
+             state payment_state,
+             purpose payment_purpose,
+             provider_configuration_id payment_provider_configuration_id,
+             provider_name payment_provider_name,
+             provider_reference payment_provider_reference,
+             provider_status payment_provider_status,
+             provider_checkout_url payment_provider_checkout_url`,
+          [existing.payment_id, order.id],
+        );
+        if (!reset.rows[0]) {
+          throw new ConflictException(
+            'Unable to reset marketplace payment for reinitialization',
+          );
+        }
+        return { row: reset.rows[0], created: true };
       }
 
       const paymentReference = `PAY-${randomUUID()}`;
@@ -877,7 +1051,7 @@ if (response.status !== 'PENDING') {
         amountMinor: Number(row.payment_amount_minor),
         currency: row.payment_currency,
         customerEmail: customerEmail.trim(),
-        callbackUrl: this.callbackUrl(),
+        callbackUrl: this.marketplaceCallbackUrl(request.orderId),
         metadata: {
           paymentReference: row.payment_reference,
           marketplaceOrderId: request.orderId,
@@ -1174,6 +1348,41 @@ if (response.status !== 'PENDING') {
     const paymentReference = this.readWebhookPaymentReference(rawPayload);
 
     return this.db.withTransaction(async (client) => {
+      const identityResult = await client.query<{
+        payment_user_id: string;
+        payment_purpose: string;
+        marketplace_order_id: string | null;
+      }>(
+        `SELECT
+           user_id payment_user_id,
+           purpose payment_purpose,
+           marketplace_order_id
+         FROM payments
+         WHERE reference = $1`,
+        [paymentReference],
+      );
+
+      const identity = identityResult.rows[0];
+
+      if (!identity) {
+        throw new NotFoundException('Payment not found');
+      }
+
+      if (identity.payment_purpose === 'MARKETPLACE_ORDER') {
+        if (!identity.marketplace_order_id) {
+          throw new ConflictException(
+            'Marketplace payment is missing its associated order',
+          );
+        }
+
+        // Marketplace transactions always lock the order before the payment.
+        await this.lockMarketplaceOrder(
+          client,
+          identity.payment_user_id,
+          identity.marketplace_order_id,
+        );
+      }
+
       const result = await client.query<PaymentSettlementRow>(
         `SELECT
            id payment_id,
@@ -1199,6 +1408,16 @@ if (response.status !== 'PENDING') {
 
       if (!payment) {
         throw new NotFoundException('Payment not found');
+      }
+
+      if (
+        payment.payment_purpose !== identity.payment_purpose ||
+        payment.payment_user_id !== identity.payment_user_id ||
+        payment.marketplace_order_id !== identity.marketplace_order_id
+      ) {
+        throw new ConflictException(
+          'Payment association changed while processing the webhook',
+        );
       }
 
       if (
@@ -1392,45 +1611,10 @@ if (response.status !== 'PENDING') {
             );
           }
 
-          const order = await this.lockMarketplaceOrder(
+          await this.releaseFailedMarketplaceOrder(
             client,
             payment.payment_user_id,
             payment.marketplace_order_id,
-          );
-
-          this.validateMarketplaceOrderForPayment(order);
-
-          const itemsResult = await client.query<{ id: string }>(
-            `SELECT id
-             FROM marketplace_order_items
-             WHERE order_id = $1
-             ORDER BY id`,
-            [order.id],
-          );
-
-          if (itemsResult.rows.length === 0) {
-            throw new ConflictException(
-              'Marketplace order has no items to release',
-            );
-          }
-
-          for (const item of itemsResult.rows) {
-            await this.marketplaceOrderService.releaseInventoryReservation(
-              client,
-              order.id,
-              item.id,
-            );
-          }
-
-          await this.marketplaceOrderService.cancelPendingPaymentOrder(
-            client,
-            order.id,
-          );
-
-          await this.marketplaceCartService.releasePendingOrderCart(
-            client,
-            payment.payment_user_id,
-            order.id,
           );
         }
 
@@ -2013,6 +2197,47 @@ if (response.status !== 'PENDING') {
     };
   }
 
+  private async releaseFailedMarketplaceOrder(
+    client: PoolClient,
+    userId: string,
+    orderId: string,
+  ): Promise<void> {
+    const order = await this.lockMarketplaceOrder(client, userId, orderId);
+    this.validateMarketplaceOrderForPayment(order);
+
+    const itemsResult = await client.query<{ id: string }>(
+      `SELECT id
+       FROM marketplace_order_items
+       WHERE order_id = $1
+       ORDER BY id`,
+      [order.id],
+    );
+
+    if (itemsResult.rows.length === 0) {
+      throw new ConflictException(
+        'Marketplace order has no items to release',
+      );
+    }
+
+    for (const item of itemsResult.rows) {
+      await this.marketplaceOrderService.releaseInventoryReservation(
+        client,
+        order.id,
+        item.id,
+      );
+    }
+
+    await this.marketplaceOrderService.cancelPendingPaymentOrder(
+      client,
+      order.id,
+    );
+
+    await this.marketplaceCartService.releasePendingOrderCart(
+      client,
+      userId,
+      order.id,
+    );
+  }
   private validateMarketplaceOrderForPayment(
     order: MarketplaceOrderPaymentSource,
   ) {
@@ -2031,6 +2256,74 @@ if (response.status !== 'PENDING') {
     if (amountMinor === 0) {
       throw new BadRequestException(
         'Zero-total marketplace orders cannot be paid until a payment policy is defined',
+      );
+    }
+  }
+
+  private async requireCompleteMarketplaceDeliverySelections(
+    client: PoolClient,
+    orderId: string,
+  ): Promise<void> {
+    const result = await client.query<{
+      seller_count: string;
+      selection_count: string;
+      distinct_selection_seller_count: string;
+      matching_selection_count: string;
+      selected_delivery_fee_minor: string;
+      stored_delivery_fee_minor: string;
+      subtotal_minor: string;
+      total_minor: string;
+      invalid_selection_currency_count: string;
+    }>(
+      `SELECT
+         (SELECT COUNT(DISTINCT seller_id)::text
+          FROM marketplace_order_items
+          WHERE order_id = $1) AS seller_count,
+         (SELECT COUNT(*)::text
+          FROM marketplace_order_delivery_selections
+          WHERE order_id = $1) AS selection_count,
+         (SELECT COUNT(DISTINCT seller_id)::text
+          FROM marketplace_order_delivery_selections
+          WHERE order_id = $1) AS distinct_selection_seller_count,
+         (SELECT COUNT(*)::text
+          FROM marketplace_order_delivery_selections ds
+          WHERE ds.order_id = $1
+            AND EXISTS (
+              SELECT 1
+              FROM marketplace_order_items oi
+              WHERE oi.order_id = $1
+                AND oi.seller_id = ds.seller_id
+            )) AS matching_selection_count,
+         (SELECT COALESCE(SUM(delivery_fee_minor), 0)::text
+          FROM marketplace_order_delivery_selections
+          WHERE order_id = $1) AS selected_delivery_fee_minor,
+         o.delivery_fee_minor::text AS stored_delivery_fee_minor,
+         o.subtotal_minor::text AS subtotal_minor,
+         o.total_minor::text AS total_minor,
+         (SELECT COUNT(*)::text
+          FROM marketplace_order_delivery_selections ds
+          WHERE ds.order_id = $1
+            AND ds.currency <> o.currency) AS invalid_selection_currency_count
+       FROM marketplace_orders o
+       WHERE o.id = $1`,
+      [orderId],
+    );
+
+    const check = result.rows[0];
+
+    if (
+      !check ||
+      check.seller_count === '0' ||
+      check.selection_count !== check.seller_count ||
+      check.distinct_selection_seller_count !== check.selection_count ||
+      check.matching_selection_count !== check.selection_count ||
+      check.selected_delivery_fee_minor !== check.stored_delivery_fee_minor ||
+      check.invalid_selection_currency_count !== '0' ||
+      BigInt(check.subtotal_minor) + BigInt(check.stored_delivery_fee_minor) !==
+        BigInt(check.total_minor)
+    ) {
+      throw new ConflictException(
+        'Complete delivery selections are required for every seller shipment before payment can be initialized.',
       );
     }
   }
@@ -2068,6 +2361,7 @@ if (response.status !== 'PENDING') {
   private async findMarketplacePaymentForOrder(
     client: PoolClient,
     orderId: string,
+    userId?: string,
   ): Promise<MarketplacePaymentRow | undefined> {
     const result = await client.query<MarketplacePaymentRow>(
       `SELECT
@@ -2085,8 +2379,10 @@ if (response.status !== 'PENDING') {
          provider_checkout_url payment_provider_checkout_url
        FROM payments
        WHERE marketplace_order_id = $1
+         AND purpose = 'MARKETPLACE_ORDER'
+         AND ($2::uuid IS NULL OR user_id = $2)
        FOR UPDATE`,
-      [orderId],
+      [orderId, userId ?? null],
     );
     return result.rows[0];
   }
@@ -2210,6 +2506,19 @@ if (response.status !== 'PENDING') {
     if (configured) return configured;
     const apiBaseUrl = this.config.get<string>('API_BASE_URL') ?? `http://localhost:${this.config.get<number>('PORT', 3001)}/api/v1`;
     return `${apiBaseUrl.replace(/\/$/, '')}/payments/callback`;
+  }
+
+  private marketplaceCallbackUrl(orderId: string): string {
+    const configured = this.config.get<string>('PAYMENT_MARKETPLACE_RETURN_URL');
+    if (configured) {
+      const separator = configured.includes('?') ? '&' : '?';
+      return `${configured}${separator}orderId=${encodeURIComponent(orderId)}`;
+    }
+    const appBaseUrl =
+      this.config.get<string>('APP_BASE_URL') ??
+      this.config.get<string>('NEXT_PUBLIC_APP_URL') ??
+      'http://localhost:3000';
+    return `${appBaseUrl.replace(/\/$/, '')}/marketplace/payment/callback?orderId=${encodeURIComponent(orderId)}`;
   }
 
   private async lockWallet(client: PoolClient, userId: string, walletId: string) {

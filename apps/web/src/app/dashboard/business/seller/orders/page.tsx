@@ -82,12 +82,8 @@ const [detailLoading, setDetailLoading] = useState(false);
 const [error, setError] = useState('');
 const [detailError, setDetailError] = useState('');
 const [fulfillment, setFulfillment] = useState<import('@/lib/api').SellerFulfillment | null>(null);
-const [fulfillmentAddresses, setFulfillmentAddresses] = useState<import('@/lib/api').MarketplaceCustomerAddress[]>([]);
-const [fulfillmentLocations, setFulfillmentLocations] = useState<import('@/lib/api').MarketplaceSellerLocation[]>([]);
 const [fulfillmentOffices, setFulfillmentOffices] = useState<import('@/lib/api').LogisticsOffice[]>([]);
 const [fulfillmentTracking, setFulfillmentTracking] = useState<import('@/lib/api').LogisticsTrackingEvent[]>([]);
-const [fulfillmentAddressId, setFulfillmentAddressId] = useState('');
-const [fulfillmentLocationId, setFulfillmentLocationId] = useState('');
 const [fulfillmentOfficeId, setFulfillmentOfficeId] = useState('');
 const [fulfillmentBusy, setFulfillmentBusy] = useState(false);
 const [fulfillmentError, setFulfillmentError] = useState('');
@@ -150,12 +146,6 @@ const loadFulfillment = async () => {
   setFulfillmentBusy(true);
   setFulfillmentError('');
   try {
-    const [addresses, locations] = await Promise.all([
-      api.getMarketplaceCustomerAddresses(),
-      api.getMarketplaceSellerLocations(),
-    ]);
-    setFulfillmentAddresses(addresses);
-    setFulfillmentLocations(locations.filter((x) => x.enabled !== false));
     try {
       setFulfillment(await api.getSellerFulfillment(selectedOrder.id));
     } catch (e) {
@@ -170,18 +160,11 @@ const loadFulfillment = async () => {
 };
 
 const createFulfillment = async () => {
-  if (!selectedOrder || !fulfillmentAddressId || !fulfillmentLocationId) {
-    setFulfillmentError('Select a customer address and seller dispatch location.');
-    return;
-  }
+  if (!selectedOrder) return;
   setFulfillmentBusy(true);
   setFulfillmentError('');
   try {
-    await api.createSellerFulfillment({
-      orderId: selectedOrder.id,
-      customerAddressId: fulfillmentAddressId,
-      sellerLocationId: fulfillmentLocationId,
-    });
+    await api.createSellerFulfillment({ orderId: selectedOrder.id });
     await loadFulfillment();
   } catch (e) {
     setFulfillmentError(e instanceof Error ? e.message : 'Could not create fulfillment.');
@@ -502,11 +485,18 @@ share of each order.
               </span>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-4">
               <DetailCard
                 label="Your order total"
                 value={formatMoney(
                   selectedOrder.sellerTotalMinor,
+                  selectedOrder.currency,
+                )}
+              />
+              <DetailCard
+                label="Delivery fee"
+                value={formatMoney(
+                  selectedOrder.sellerDeliveryFeeMinor,
                   selectedOrder.currency,
                 )}
               />
@@ -602,37 +592,12 @@ share of each order.
 
               {!fulfillment ? (
                 <div className="space-y-4">
-                  <p className="text-sm text-slate-600">Load fulfillment to retrieve the available customer addresses and your dispatch locations.</p>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="block text-sm font-medium text-slate-700">
-                      Customer delivery address
-                      <select value={fulfillmentAddressId} onChange={(e) => setFulfillmentAddressId(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white p-3" disabled={fulfillmentBusy}>
-                        <option value="">Select delivery address</option>
-                        {fulfillmentAddresses.map((address) => (
-                          <option key={address.id} value={address.id}>
-                            {[address.label, address.recipientName, address.addressLine1, address.city, address.countryCode].filter(Boolean).join(' — ')}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block text-sm font-medium text-slate-700">
-                      Seller dispatch location
-                      <select value={fulfillmentLocationId} onChange={(e) => setFulfillmentLocationId(e.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white p-3" disabled={fulfillmentBusy}>
-                        <option value="">Select dispatch location</option>
-                        {fulfillmentLocations.map((location) => (
-                          <option key={location.id} value={location.id}>
-                            {[location.location_name, location.address_line1, location.city, location.country_code].filter(Boolean).join(' — ')}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <button type="button" disabled={fulfillmentBusy || !fulfillmentAddressId || !fulfillmentLocationId} onClick={() => void createFulfillment()} className="rounded-lg bg-[#08205B] px-4 py-3 text-sm font-semibold text-white hover:bg-[#123477] disabled:cursor-not-allowed disabled:opacity-50">
+                  <p className="text-sm text-slate-600">
+                    Dispatch will use the pickup location, customer address, and logistics quotation selected when the order was placed.
+                  </p>
+                  <button type="button" disabled={fulfillmentBusy} onClick={() => void createFulfillment()} className="rounded-lg bg-[#08205B] px-4 py-3 text-sm font-semibold text-white hover:bg-[#123477] disabled:cursor-not-allowed disabled:opacity-50">
                     {fulfillmentBusy ? 'Processing…' : 'Create fulfillment'}
                   </button>
-                  {fulfillmentAddresses.length === 0 && fulfillmentLocations.length === 0 && (
-                    <p className="text-xs text-slate-500">If no options appear, load fulfillment again or check that customer addresses and seller locations have been configured.</p>
-                  )}
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -640,6 +605,20 @@ share of each order.
                     <span className="text-sm font-semibold text-slate-600">Fulfillment status</span>
                     <StatusBadge status={fulfillment.status} />
                   </div>
+                  {fulfillment.provider_name && (
+                    <p className="text-sm text-slate-600">
+                      Logistics provider: {fulfillment.provider_name}
+                    </p>
+                  )}
+                  {fulfillment.delivery_fee_minor !== undefined &&
+                    fulfillment.delivery_currency && (
+                      <p className="text-sm text-slate-600">
+                        Quoted delivery fee: {formatMoney(
+                          Number(fulfillment.delivery_fee_minor),
+                          fulfillment.delivery_currency,
+                        )}
+                      </p>
+                    )}
                   {fulfillment.tracking_reference && (
                     <p className="text-sm text-slate-700">Tracking reference: <span className="font-semibold">{fulfillment.tracking_reference}</span></p>
                   )}

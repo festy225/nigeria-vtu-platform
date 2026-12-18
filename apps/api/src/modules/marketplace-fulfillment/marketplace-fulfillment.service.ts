@@ -1,15 +1,16 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID } from "node:crypto";
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
-} from '@nestjs/common';
-import { DatabaseService } from '../../infrastructure/database/database.service';
-import { SellerService } from '../sellers/seller.service';
-import { LogisticsProviderRouterService } from '../providers/routing/logistics-provider-router.service';
-import { ProviderSecretResolver } from '../providers/security/provider-secret-resolver.service';
-import type { LogisticsProviderExecutionConfiguration } from '../providers/interfaces/logistics-provider.interface';
+} from "@nestjs/common";
+import { DatabaseService } from "../../infrastructure/database/database.service";
+import { SellerService } from "../sellers/seller.service";
+import { LogisticsProviderRouterService } from "../providers/routing/logistics-provider-router.service";
+import { ProviderSecretResolver } from "../providers/security/provider-secret-resolver.service";
+import type { LogisticsProviderExecutionConfiguration } from "../providers/interfaces/logistics-provider.interface";
+import { executeLogisticsProviderOperation } from "../providers/routing/logistics-provider-operation";
 
 @Injectable()
 export class MarketplaceFulfillmentService {
@@ -37,13 +38,7 @@ export class MarketplaceFulfillmentService {
     };
   }
 
-
-  async createSellerFulfillment(
-    orderId: string,
-    userId: string,
-    customerAddressId: string,
-    sellerLocationId: string,
-  ) {
+  async createSellerFulfillment(orderId: string, userId: string) {
     return this.database.withTransaction(async (client) => {
       const sellerId = await this.sellers.getSellerIdByUserId(userId);
 
@@ -51,9 +46,12 @@ export class MarketplaceFulfillmentService {
         id: string;
         status: string;
         customer_id: string;
+        customer_address_id: string | null;
+        delivery_address_snapshot: Record<string, unknown> | string | null;
       }>(
         `
-          SELECT id, status, customer_id
+          SELECT id, status, customer_id, customer_address_id,
+                 delivery_address_snapshot
           FROM marketplace_orders
           WHERE id = $1
           FOR UPDATE
@@ -62,14 +60,17 @@ export class MarketplaceFulfillmentService {
       );
 
       if (order.rowCount === 0) {
-        throw new NotFoundException('Marketplace order not found');
+        throw new NotFoundException("Marketplace order not found");
       }
 
       const orderRow = order.rows[0];
 
-      if (!['PLACED', 'PROCESSING', 'FULFILLED'].includes(orderRow.status)) {
+      if (!["PLACED", "PROCESSING", "FULFILLED"].includes(orderRow.status)) {
+        throw new ConflictException("Order is not eligible for fulfillment");
+      }
+      if (!orderRow.customer_address_id) {
         throw new ConflictException(
-          'Order is not eligible for fulfillment',
+          "The order does not have a delivery address selected at checkout",
         );
       }
 
@@ -86,7 +87,7 @@ export class MarketplaceFulfillmentService {
 
       if ((existing.rowCount ?? 0) > 0) {
         throw new ConflictException(
-          'Fulfillment already exists for this seller and order',
+          "Fulfillment already exists for this seller and order",
         );
       }
 
@@ -106,68 +107,71 @@ export class MarketplaceFulfillmentService {
 
       if (items.rowCount === 0) {
         throw new BadRequestException(
-          'Order does not contain items for this seller',
+          "Order does not contain items for this seller",
         );
       }
 
-      const sellerLocation = await client.query(
-        `
-          SELECT
-            id,
-            location_name,
-            contact_name,
-            contact_phone,
-            address_line1,
-            address_line2,
-            city,
-            state_province,
-            postal_code,
-            country_code,
-            latitude,
-            longitude
-          FROM marketplace_seller_locations
-          WHERE id = $1
-            AND seller_id = $2
-            AND enabled = true
-        `,
-        [sellerLocationId, sellerId],
+      const deliverySelection = await client.query<{
+        quotation_id: string;
+        seller_location_id: string;
+        provider_configuration_id: string;
+        delivery_fee_minor: string | number;
+        currency: string;
+        origin_snapshot: Record<string, unknown>;
+        destination_snapshot: Record<string, unknown>;
+      }>(
+        `SELECT selection.quotation_id,
+                selection.seller_location_id,
+                selection.provider_configuration_id,
+                selection.delivery_fee_minor,
+                selection.currency,
+                quotation.origin_snapshot,
+                quotation.destination_snapshot
+         FROM marketplace_order_delivery_selections selection
+         JOIN logistics_quotations quotation
+           ON quotation.id = selection.quotation_id
+          AND quotation.order_id = selection.order_id
+          AND quotation.status = 'CONSUMED'
+         WHERE selection.order_id = $1
+           AND selection.seller_id = $2
+         FOR SHARE OF selection, quotation`,
+        [orderId, sellerId],
       );
-
-      if (sellerLocation.rowCount === 0) {
-        throw new NotFoundException(
-          'Seller pickup location not found or disabled',
+      const selection = deliverySelection.rows[0];
+      if (!selection) {
+        throw new ConflictException(
+          "A consumed delivery quotation is required for this seller shipment",
         );
       }
-
-      const customerAddress = await client.query(
-        `
-          SELECT
-            id,
-            recipient_name,
-            recipient_phone,
-            address_line1,
-            address_line2,
-            city,
-            state_province,
-            postal_code,
-            country_code,
-            latitude,
-            longitude
-          FROM marketplace_customer_addresses
-          WHERE id = $1
-            AND customer_id = $2
-            AND enabled = true
-        `,
-        [customerAddressId, orderRow.customer_id],
+      const orderAddress = parseDeliveryAddressSnapshot(
+        orderRow.delivery_address_snapshot,
       );
-
-      if (customerAddress.rowCount === 0) {
-        throw new NotFoundException(
-          'Customer delivery address not found or disabled',
+      if (!orderAddress) {
+        throw new ConflictException(
+          "The order does not contain a valid delivery address snapshot",
         );
       }
 
-      const provider = await this.logistics.getProviderRegistration();
+      const originSnapshot = toFulfillmentAddressSnapshot(
+        selection.origin_snapshot,
+      );
+      const destinationSnapshot = {
+        id: orderRow.customer_address_id,
+        recipient_name: orderAddress.recipientName,
+        recipient_phone: orderAddress.recipientPhone,
+        ...toFulfillmentAddressSnapshot(selection.destination_snapshot),
+      };
+      const deliveryFeeMinor = Number(selection.delivery_fee_minor);
+      if (!Number.isSafeInteger(deliveryFeeMinor) || deliveryFeeMinor < 0) {
+        throw new ConflictException(
+          "The consumed delivery quotation contains an invalid delivery fee",
+        );
+      }
+
+      const provider =
+        await this.logistics.getProviderRegistrationByConfigurationId(
+          selection.provider_configuration_id,
+        );
 
       const fulfillment = await client.query<{ id: string }>(
         `
@@ -175,18 +179,25 @@ export class MarketplaceFulfillmentService {
             order_id,
             seller_id,
             provider_configuration_id,
+            logistics_quotation_id,
+            delivery_fee_minor,
+            delivery_currency,
             origin_snapshot,
             destination_snapshot
           )
-          VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
+          VALUES ($1, $2, $3, $4, $5, $6::currency_code,
+                  $7::jsonb, $8::jsonb)
           RETURNING id
         `,
         [
           orderId,
           sellerId,
           provider.providerConfigurationId,
-          JSON.stringify(sellerLocation.rows[0]),
-          JSON.stringify(customerAddress.rows[0]),
+          selection.quotation_id,
+          deliveryFeeMinor,
+          selection.currency,
+          JSON.stringify(originSnapshot),
+          JSON.stringify(destinationSnapshot),
         ],
       );
 
@@ -211,7 +222,10 @@ export class MarketplaceFulfillmentService {
         id: fulfillmentId,
         orderId,
         sellerId,
-        status: 'PENDING',
+        quotationId: selection.quotation_id,
+        deliveryFeeMinor,
+        currency: selection.currency,
+        status: "PENDING",
       };
     });
   }
@@ -263,7 +277,7 @@ export class MarketplaceFulfillmentService {
 
     if (fulfillment.rowCount === 0) {
       throw new NotFoundException(
-        'Fulfillment not found for this seller and order',
+        "Fulfillment not found for this seller and order",
       );
     }
 
@@ -271,7 +285,7 @@ export class MarketplaceFulfillmentService {
 
     if (!fulfillmentRow.provider_configuration_id) {
       throw new BadRequestException(
-        'Fulfillment logistics provider configuration is missing',
+        "Fulfillment logistics provider configuration is missing",
       );
     }
 
@@ -280,30 +294,34 @@ export class MarketplaceFulfillmentService {
         fulfillmentRow.provider_configuration_id,
       );
 
-    const result = await provider.provider.findOffices({
-providerConfiguration: await this.providerExecutionConfiguration(provider),
-      origin: {
-        addressLine1: fulfillmentRow.origin_snapshot.address_line1,
-        addressLine2: fulfillmentRow.origin_snapshot.address_line2,
-        city: fulfillmentRow.origin_snapshot.city,
-        stateProvince: fulfillmentRow.origin_snapshot.state_province,
-        postalCode: fulfillmentRow.origin_snapshot.postal_code,
-        countryCode: fulfillmentRow.origin_snapshot.country_code,
-        latitude: fulfillmentRow.origin_snapshot.latitude,
-        longitude: fulfillmentRow.origin_snapshot.longitude,
-      },
-      destination: {
-        addressLine1: fulfillmentRow.destination_snapshot.address_line1,
-        addressLine2: fulfillmentRow.destination_snapshot.address_line2,
-        city: fulfillmentRow.destination_snapshot.city,
-        stateProvince: fulfillmentRow.destination_snapshot.state_province,
-        postalCode: fulfillmentRow.destination_snapshot.postal_code,
-        countryCode: fulfillmentRow.destination_snapshot.country_code,
-        latitude: fulfillmentRow.destination_snapshot.latitude,
-        longitude: fulfillmentRow.destination_snapshot.longitude,
-      },
-      radiusKm: radiusKm ?? null,
-    });
+    const providerConfiguration =
+      await this.providerExecutionConfiguration(provider);
+    const result = await executeLogisticsProviderOperation((signal) =>
+      provider.provider.findOffices({
+        providerConfiguration: { ...providerConfiguration, signal },
+        origin: {
+          addressLine1: fulfillmentRow.origin_snapshot.address_line1,
+          addressLine2: fulfillmentRow.origin_snapshot.address_line2,
+          city: fulfillmentRow.origin_snapshot.city,
+          stateProvince: fulfillmentRow.origin_snapshot.state_province,
+          postalCode: fulfillmentRow.origin_snapshot.postal_code,
+          countryCode: fulfillmentRow.origin_snapshot.country_code,
+          latitude: fulfillmentRow.origin_snapshot.latitude,
+          longitude: fulfillmentRow.origin_snapshot.longitude,
+        },
+        destination: {
+          addressLine1: fulfillmentRow.destination_snapshot.address_line1,
+          addressLine2: fulfillmentRow.destination_snapshot.address_line2,
+          city: fulfillmentRow.destination_snapshot.city,
+          stateProvince: fulfillmentRow.destination_snapshot.state_province,
+          postalCode: fulfillmentRow.destination_snapshot.postal_code,
+          countryCode: fulfillmentRow.destination_snapshot.country_code,
+          latitude: fulfillmentRow.destination_snapshot.latitude,
+          longitude: fulfillmentRow.destination_snapshot.longitude,
+        },
+        radiusKm: radiusKm ?? null,
+      }),
+    );
 
     return {
       fulfillmentId: fulfillmentRow.id,
@@ -313,10 +331,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
     };
   }
 
-  async checkSellerFulfillmentServiceability(
-    orderId: string,
-    userId: string,
-  ) {
+  async checkSellerFulfillmentServiceability(orderId: string, userId: string) {
     const sellerId = await this.sellers.getSellerIdByUserId(userId);
 
     const fulfillment = await this.database.query<{
@@ -359,7 +374,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
 
     if (fulfillment.rowCount === 0) {
       throw new NotFoundException(
-        'Fulfillment not found for this seller and order',
+        "Fulfillment not found for this seller and order",
       );
     }
 
@@ -379,7 +394,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
 
     if (!fulfillmentRow.provider_configuration_id) {
       throw new BadRequestException(
-        'Fulfillment logistics provider configuration is missing',
+        "Fulfillment logistics provider configuration is missing",
       );
     }
 
@@ -388,32 +403,36 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
         fulfillmentRow.provider_configuration_id,
       );
 
-    const result = await provider.provider.checkServiceability({
-providerConfiguration: await this.providerExecutionConfiguration(provider),
-      origin: {
-        addressLine1: fulfillmentRow.origin_snapshot.address_line1,
-        addressLine2: fulfillmentRow.origin_snapshot.address_line2,
-        city: fulfillmentRow.origin_snapshot.city,
-        stateProvince: fulfillmentRow.origin_snapshot.state_province,
-        postalCode: fulfillmentRow.origin_snapshot.postal_code,
-        countryCode: fulfillmentRow.origin_snapshot.country_code,
-        latitude: fulfillmentRow.origin_snapshot.latitude,
-        longitude: fulfillmentRow.origin_snapshot.longitude,
-      },
-      destination: {
-        addressLine1: fulfillmentRow.destination_snapshot.address_line1,
-        addressLine2: fulfillmentRow.destination_snapshot.address_line2,
-        city: fulfillmentRow.destination_snapshot.city,
-        stateProvince: fulfillmentRow.destination_snapshot.state_province,
-        postalCode: fulfillmentRow.destination_snapshot.postal_code,
-        countryCode: fulfillmentRow.destination_snapshot.country_code,
-        latitude: fulfillmentRow.destination_snapshot.latitude,
-        longitude: fulfillmentRow.destination_snapshot.longitude,
-      },
-      packages: items.rows.map((item) => ({
-        quantity: item.quantity,
-      })),
-    });
+    const providerConfiguration =
+      await this.providerExecutionConfiguration(provider);
+    const result = await executeLogisticsProviderOperation((signal) =>
+      provider.provider.checkServiceability({
+        providerConfiguration: { ...providerConfiguration, signal },
+        origin: {
+          addressLine1: fulfillmentRow.origin_snapshot.address_line1,
+          addressLine2: fulfillmentRow.origin_snapshot.address_line2,
+          city: fulfillmentRow.origin_snapshot.city,
+          stateProvince: fulfillmentRow.origin_snapshot.state_province,
+          postalCode: fulfillmentRow.origin_snapshot.postal_code,
+          countryCode: fulfillmentRow.origin_snapshot.country_code,
+          latitude: fulfillmentRow.origin_snapshot.latitude,
+          longitude: fulfillmentRow.origin_snapshot.longitude,
+        },
+        destination: {
+          addressLine1: fulfillmentRow.destination_snapshot.address_line1,
+          addressLine2: fulfillmentRow.destination_snapshot.address_line2,
+          city: fulfillmentRow.destination_snapshot.city,
+          stateProvince: fulfillmentRow.destination_snapshot.state_province,
+          postalCode: fulfillmentRow.destination_snapshot.postal_code,
+          countryCode: fulfillmentRow.destination_snapshot.country_code,
+          latitude: fulfillmentRow.destination_snapshot.latitude,
+          longitude: fulfillmentRow.destination_snapshot.longitude,
+        },
+        packages: items.rows.map((item) => ({
+          quantity: item.quantity,
+        })),
+      }),
+    );
 
     return {
       fulfillmentId: fulfillmentRow.id,
@@ -478,21 +497,21 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
 
       if (fulfillment.rowCount === 0) {
         throw new NotFoundException(
-          'Fulfillment not found for this seller and order',
+          "Fulfillment not found for this seller and order",
         );
       }
 
       const fulfillmentRow = fulfillment.rows[0];
 
-      if (fulfillmentRow.status !== 'PENDING') {
+      if (fulfillmentRow.status !== "PENDING") {
         throw new ConflictException(
-          'Fulfillment office can only be selected while the fulfillment is pending',
+          "Fulfillment office can only be selected while the fulfillment is pending",
         );
       }
 
       if (!fulfillmentRow.provider_configuration_id) {
         throw new BadRequestException(
-          'Fulfillment logistics provider configuration is missing',
+          "Fulfillment logistics provider configuration is missing",
         );
       }
 
@@ -501,44 +520,46 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
           fulfillmentRow.provider_configuration_id,
         );
 
-      const result = await provider.provider.findOffices({
-providerConfiguration: await this.providerExecutionConfiguration(provider),
-        origin: {
-          addressLine1: fulfillmentRow.origin_snapshot.address_line1,
-          addressLine2: fulfillmentRow.origin_snapshot.address_line2,
-          city: fulfillmentRow.origin_snapshot.city,
-          stateProvince: fulfillmentRow.origin_snapshot.state_province,
-          postalCode: fulfillmentRow.origin_snapshot.postal_code,
-          countryCode: fulfillmentRow.origin_snapshot.country_code,
-          latitude: fulfillmentRow.origin_snapshot.latitude,
-          longitude: fulfillmentRow.origin_snapshot.longitude,
-        },
-        destination: {
-          addressLine1: fulfillmentRow.destination_snapshot.address_line1,
-          addressLine2: fulfillmentRow.destination_snapshot.address_line2,
-          city: fulfillmentRow.destination_snapshot.city,
-          stateProvince: fulfillmentRow.destination_snapshot.state_province,
-          postalCode: fulfillmentRow.destination_snapshot.postal_code,
-          countryCode: fulfillmentRow.destination_snapshot.country_code,
-          latitude: fulfillmentRow.destination_snapshot.latitude,
-          longitude: fulfillmentRow.destination_snapshot.longitude,
-        },
-        radiusKm: null,
-      });
+      const providerConfiguration =
+        await this.providerExecutionConfiguration(provider);
+      const result = await executeLogisticsProviderOperation((signal) =>
+        provider.provider.findOffices({
+          providerConfiguration: { ...providerConfiguration, signal },
+          origin: {
+            addressLine1: fulfillmentRow.origin_snapshot.address_line1,
+            addressLine2: fulfillmentRow.origin_snapshot.address_line2,
+            city: fulfillmentRow.origin_snapshot.city,
+            stateProvince: fulfillmentRow.origin_snapshot.state_province,
+            postalCode: fulfillmentRow.origin_snapshot.postal_code,
+            countryCode: fulfillmentRow.origin_snapshot.country_code,
+            latitude: fulfillmentRow.origin_snapshot.latitude,
+            longitude: fulfillmentRow.origin_snapshot.longitude,
+          },
+          destination: {
+            addressLine1: fulfillmentRow.destination_snapshot.address_line1,
+            addressLine2: fulfillmentRow.destination_snapshot.address_line2,
+            city: fulfillmentRow.destination_snapshot.city,
+            stateProvince: fulfillmentRow.destination_snapshot.state_province,
+            postalCode: fulfillmentRow.destination_snapshot.postal_code,
+            countryCode: fulfillmentRow.destination_snapshot.country_code,
+            latitude: fulfillmentRow.destination_snapshot.latitude,
+            longitude: fulfillmentRow.destination_snapshot.longitude,
+          },
+          radiusKm: null,
+        }),
+      );
 
       const selectedOffice = result.offices.find(
         (office) => office.providerOfficeId === providerOfficeId,
       );
 
       if (!selectedOffice) {
-        throw new NotFoundException(
-          'Selected logistics office was not found',
-        );
+        throw new NotFoundException("Selected logistics office was not found");
       }
 
       if (!selectedOffice.pickupAvailable) {
         throw new BadRequestException(
-          'Selected logistics office does not support pickup',
+          "Selected logistics office does not support pickup",
         );
       }
 
@@ -563,19 +584,15 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
         fulfillmentId: fulfillmentRow.id,
         orderId: fulfillmentRow.order_id,
         sellerId: fulfillmentRow.seller_id,
-        providerConfigurationId:
-          provider.providerConfigurationId,
+        providerConfigurationId: provider.providerConfigurationId,
         selectedOfficeId: selectedOffice.providerOfficeId,
         selectedOffice,
-        status: 'READY_FOR_FULFILLMENT',
+        status: "READY_FOR_FULFILLMENT",
       };
     });
   }
 
-  async bookSellerFulfillment(
-    orderId: string,
-    userId: string,
-  ) {
+  async bookSellerFulfillment(orderId: string, userId: string) {
     // Claim the booking in a short transaction. Never hold a database
     // transaction open while waiting for an external logistics provider.
     const booking = await this.database.withTransaction(async (client) => {
@@ -660,45 +677,42 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
 
       if (fulfillment.rowCount === 0) {
         throw new NotFoundException(
-          'Fulfillment not found for this seller and order',
+          "Fulfillment not found for this seller and order",
         );
       }
 
       const row = fulfillment.rows[0];
 
-      if (row.status === 'BOOKED') {
-        throw new ConflictException(
-          'Fulfillment shipment is already booked',
-        );
+      if (row.status === "BOOKED") {
+        throw new ConflictException("Fulfillment shipment is already booked");
       }
 
       if (
-        row.status !== 'READY_FOR_FULFILLMENT' &&
-        row.status !== 'BOOKING_IN_PROGRESS'
+        row.status !== "READY_FOR_FULFILLMENT" &&
+        row.status !== "BOOKING_IN_PROGRESS"
       ) {
         throw new ConflictException(
-          'Fulfillment shipment can only be booked when it is ready for fulfillment',
+          "Fulfillment shipment can only be booked when it is ready for fulfillment",
         );
       }
 
       if (!row.provider_configuration_id) {
         throw new BadRequestException(
-          'Fulfillment logistics provider configuration is missing',
+          "Fulfillment logistics provider configuration is missing",
         );
       }
 
       if (!row.selected_office_id || !row.selected_office_snapshot) {
         throw new BadRequestException(
-          'A logistics pickup office must be selected before booking',
+          "A logistics pickup office must be selected before booking",
         );
       }
 
-      let idempotencyKey =
-        row.booking_idempotency_key ??
-        `chimzo-fulfillment-${row.id}`;
+      const idempotencyKey =
+        row.booking_idempotency_key ?? `chimzo-fulfillment-${row.id}`;
       let recoveryToken: string | null = null;
 
-      if (row.status === 'BOOKING_IN_PROGRESS') {
+      if (row.status === "BOOKING_IN_PROGRESS") {
         const startedAt = row.booking_started_at
           ? new Date(row.booking_started_at).getTime()
           : 0;
@@ -711,7 +725,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
 
         if (!isStale) {
           throw new ConflictException(
-            'Shipment booking is already in progress. Retry after the recovery window if the result remains uncertain.',
+            "Shipment booking is already in progress. Retry after the recovery window if the result remains uncertain.",
           );
         }
 
@@ -725,7 +739,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
 
         if (claimIsActive) {
           throw new ConflictException(
-            'Shipment recovery is already claimed. Retry after the recovery lease expires.',
+            "Shipment recovery is already claimed. Retry after the recovery lease expires.",
           );
         }
 
@@ -746,9 +760,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
       );
 
       if (items.rowCount === 0) {
-        throw new BadRequestException(
-          'Fulfillment does not contain any items',
-        );
+        throw new BadRequestException("Fulfillment does not contain any items");
       }
 
       await client.query(
@@ -782,16 +794,14 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
         row.provider_configuration_id!,
       );
 
-    let result: Awaited<
-      ReturnType<typeof provider.provider.bookShipment>
-    >;
+    let result: Awaited<ReturnType<typeof provider.provider.bookShipment>>;
 
-    if (row.status === 'BOOKING_IN_PROGRESS') {
+    if (row.status === "BOOKING_IN_PROGRESS") {
       // Never blindly repeat a potentially successful external booking.
       // Providers without lookup support remain safely unresolved.
       if (!provider.provider.lookupBooking) {
         throw new ConflictException(
-          'The logistics provider cannot reconcile the previous booking. The fulfillment remains in progress for manual or provider-specific recovery.',
+          "The logistics provider cannot reconcile the previous booking. The fulfillment remains in progress for manual or provider-specific recovery.",
         );
       }
 
@@ -800,23 +810,27 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
       >;
 
       try {
-        lookup = await provider.provider.lookupBooking({
-providerConfiguration: await this.providerExecutionConfiguration(provider),
-          idempotencyKey: booking.idempotencyKey,
-        });
+        const providerConfiguration =
+          await this.providerExecutionConfiguration(provider);
+        lookup = await executeLogisticsProviderOperation((signal) =>
+          provider.provider.lookupBooking!({
+            providerConfiguration: { ...providerConfiguration, signal },
+            idempotencyKey: booking.idempotencyKey,
+          }),
+        );
       } catch {
         throw new ConflictException(
-          'Shipment booking outcome remains unknown. No new booking was attempted; retry reconciliation later.',
+          "Shipment booking outcome remains unknown. No new booking was attempted; retry reconciliation later.",
         );
       }
 
-      if (lookup.status === 'UNKNOWN') {
+      if (lookup.status === "UNKNOWN") {
         throw new ConflictException(
-          'Shipment booking outcome remains unknown. No new booking was attempted; retry reconciliation later.',
+          "Shipment booking outcome remains unknown. No new booking was attempted; retry reconciliation later.",
         );
       }
 
-      if (lookup.status === 'FOUND') {
+      if (lookup.status === "FOUND") {
         result = {
           trackingReference: lookup.trackingReference,
           rawPayload: lookup.rawPayload,
@@ -825,8 +839,51 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
         // Only an explicit NOT_FOUND allows another booking attempt.
         // The exact original key is retained.
         try {
-          result = await provider.provider.bookShipment({
-providerConfiguration: await this.providerExecutionConfiguration(provider),
+          const providerConfiguration =
+            await this.providerExecutionConfiguration(provider);
+          result = await executeLogisticsProviderOperation((signal) =>
+            provider.provider.bookShipment({
+              providerConfiguration: { ...providerConfiguration, signal },
+              idempotencyKey: booking.idempotencyKey,
+              origin: {
+                addressLine1: row.origin_snapshot.address_line1,
+                addressLine2: row.origin_snapshot.address_line2,
+                city: row.origin_snapshot.city,
+                stateProvince: row.origin_snapshot.state_province,
+                postalCode: row.origin_snapshot.postal_code,
+                countryCode: row.origin_snapshot.country_code,
+                latitude: row.origin_snapshot.latitude,
+                longitude: row.origin_snapshot.longitude,
+              },
+              destination: {
+                addressLine1: row.destination_snapshot.address_line1,
+                addressLine2: row.destination_snapshot.address_line2,
+                city: row.destination_snapshot.city,
+                stateProvince: row.destination_snapshot.state_province,
+                postalCode: row.destination_snapshot.postal_code,
+                countryCode: row.destination_snapshot.country_code,
+                latitude: row.destination_snapshot.latitude,
+                longitude: row.destination_snapshot.longitude,
+              },
+              packages: booking.items.map((item) => ({
+                quantity: item.quantity,
+              })),
+              selectedOffice: row.selected_office_snapshot!,
+            }),
+          );
+        } catch {
+          throw new ConflictException(
+            "Shipment booking outcome is uncertain. The booking key has been retained for safe recovery.",
+          );
+        }
+      }
+    } else {
+      try {
+        const providerConfiguration =
+          await this.providerExecutionConfiguration(provider);
+        result = await executeLogisticsProviderOperation((signal) =>
+          provider.provider.bookShipment({
+            providerConfiguration: { ...providerConfiguration, signal },
             idempotencyKey: booking.idempotencyKey,
             origin: {
               addressLine1: row.origin_snapshot.address_line1,
@@ -852,48 +909,13 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
               quantity: item.quantity,
             })),
             selectedOffice: row.selected_office_snapshot!,
-          });
-        } catch {
-          throw new ConflictException(
-            'Shipment booking outcome is uncertain. The booking key has been retained for safe recovery.',
-          );
-        }
-      }
-    } else {
-      try {
-        result = await provider.provider.bookShipment({
-providerConfiguration: await this.providerExecutionConfiguration(provider),
-          idempotencyKey: booking.idempotencyKey,
-          origin: {
-            addressLine1: row.origin_snapshot.address_line1,
-            addressLine2: row.origin_snapshot.address_line2,
-            city: row.origin_snapshot.city,
-            stateProvince: row.origin_snapshot.state_province,
-            postalCode: row.origin_snapshot.postal_code,
-            countryCode: row.origin_snapshot.country_code,
-            latitude: row.origin_snapshot.latitude,
-            longitude: row.origin_snapshot.longitude,
-          },
-          destination: {
-            addressLine1: row.destination_snapshot.address_line1,
-            addressLine2: row.destination_snapshot.address_line2,
-            city: row.destination_snapshot.city,
-            stateProvince: row.destination_snapshot.state_province,
-            postalCode: row.destination_snapshot.postal_code,
-            countryCode: row.destination_snapshot.country_code,
-            latitude: row.destination_snapshot.latitude,
-            longitude: row.destination_snapshot.longitude,
-          },
-          packages: booking.items.map((item) => ({
-            quantity: item.quantity,
-          })),
-          selectedOffice: row.selected_office_snapshot!,
-        });
+          }),
+        );
       } catch {
         // The provider may have created the shipment before the connection
         // failed. Keep BOOKING_IN_PROGRESS for later reconciliation.
         throw new ConflictException(
-          'Shipment booking outcome is uncertain. The booking key has been retained for safe recovery.',
+          "Shipment booking outcome is uncertain. The booking key has been retained for safe recovery.",
         );
       }
     }
@@ -927,7 +949,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
 
       if (update.rowCount !== 1) {
         throw new ConflictException(
-          'The shipment provider returned a booking result, but the fulfillment could not be finalized. The booking key has been retained for recovery.',
+          "The shipment provider returned a booking result, but the fulfillment could not be finalized. The booking key has been retained for recovery.",
         );
       }
     });
@@ -938,7 +960,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
       sellerId: row.seller_id,
       providerConfigurationId: provider.providerConfigurationId,
       trackingReference: result.trackingReference ?? null,
-      status: 'BOOKED',
+      status: "BOOKED",
     };
   }
 
@@ -962,7 +984,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
 
     const fulfillment = result.rows[0];
     if (!fulfillment) {
-      throw new NotFoundException('Fulfillment not found for this seller');
+      throw new NotFoundException("Fulfillment not found for this seller");
     }
 
     return this.trackFulfillmentRecord(orderId, fulfillment);
@@ -978,16 +1000,13 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
       tracking_reference: string | null;
     },
   ) {
-    if (fulfillment.status === 'CANCELLED') {
-      throw new ConflictException('Cancelled shipments cannot be tracked');
+    if (fulfillment.status === "CANCELLED") {
+      throw new ConflictException("Cancelled shipments cannot be tracked");
     }
 
-    if (
-      fulfillment.status === 'DELIVERED' ||
-      fulfillment.status === 'FAILED'
-    ) {
+    if (fulfillment.status === "DELIVERED" || fulfillment.status === "FAILED") {
       throw new ConflictException(
-        'Tracking is unavailable for a terminal fulfillment',
+        "Tracking is unavailable for a terminal fulfillment",
       );
     }
 
@@ -996,7 +1015,7 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
       !fulfillment.tracking_reference
     ) {
       throw new ConflictException(
-        'Shipment must be booked before tracking is available',
+        "Shipment must be booked before tracking is available",
       );
     }
 
@@ -1005,20 +1024,24 @@ providerConfiguration: await this.providerExecutionConfiguration(provider),
         fulfillment.provider_configuration_id,
       );
 
-    const tracking = await registration.provider.trackShipment({
-providerConfiguration: await this.providerExecutionConfiguration(registration),
-      trackingReference: fulfillment.tracking_reference,
-    });
+    const providerConfiguration =
+      await this.providerExecutionConfiguration(registration);
+    const tracking = await executeLogisticsProviderOperation((signal) =>
+      registration.provider.trackShipment({
+        providerConfiguration: { ...providerConfiguration, signal },
+        trackingReference: fulfillment.tracking_reference!,
+      }),
+    );
 
     const allowedStatuses = new Set([
-      'BOOKED',
-      'PICKED_UP',
-      'IN_TRANSIT',
-      'OUT_FOR_DELIVERY',
-      'DELIVERED',
-      'FAILED',
-      'RETURNED',
-      'UNKNOWN',
+      "BOOKED",
+      "PICKED_UP",
+      "IN_TRANSIT",
+      "OUT_FOR_DELIVERY",
+      "DELIVERED",
+      "FAILED",
+      "RETURNED",
+      "UNKNOWN",
     ]);
 
     const validEvents = tracking.events
@@ -1027,18 +1050,15 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
           allowedStatuses.has(event.status) &&
           Number.isFinite(Date.parse(event.occurredAt)),
       )
-      .sort(
-        (a, b) =>
-          Date.parse(a.occurredAt) - Date.parse(b.occurredAt),
-      );
+      .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
 
     const statusFromEvent: Record<string, string | null> = {
-      BOOKED: 'BOOKED',
-      PICKED_UP: 'PICKED_UP',
-      IN_TRANSIT: 'IN_TRANSIT',
-      OUT_FOR_DELIVERY: 'IN_TRANSIT',
-      DELIVERED: 'DELIVERED',
-      FAILED: 'FAILED',
+      BOOKED: "BOOKED",
+      PICKED_UP: "PICKED_UP",
+      IN_TRANSIT: "IN_TRANSIT",
+      OUT_FOR_DELIVERY: "IN_TRANSIT",
+      DELIVERED: "DELIVERED",
+      FAILED: "FAILED",
       RETURNED: null,
       UNKNOWN: null,
     };
@@ -1046,9 +1066,7 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
     // Only the newest valid event may determine a status transition.
     // Do not fall back to an older event when the newest maps to null.
     const newestEvent = validEvents[validEvents.length - 1];
-    const nextStatus = newestEvent
-      ? statusFromEvent[newestEvent.status]
-      : null;
+    const nextStatus = newestEvent ? statusFromEvent[newestEvent.status] : null;
 
     let skippedStatus: string | null | undefined = undefined;
 
@@ -1068,7 +1086,7 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
 
       if (
         !currentStatus ||
-        ['CANCELLED', 'DELIVERED', 'FAILED'].includes(currentStatus)
+        ["CANCELLED", "DELIVERED", "FAILED"].includes(currentStatus)
       ) {
         skippedStatus = currentStatus ?? null;
         return;
@@ -1132,15 +1150,15 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
 
     if (skippedStatus !== undefined) {
       if (skippedStatus === null) {
-        throw new NotFoundException('Fulfillment not found for this seller');
+        throw new NotFoundException("Fulfillment not found for this seller");
       }
 
-      if (skippedStatus === 'CANCELLED') {
-        throw new ConflictException('Cancelled shipments cannot be tracked');
+      if (skippedStatus === "CANCELLED") {
+        throw new ConflictException("Cancelled shipments cannot be tracked");
       }
 
       throw new ConflictException(
-        'Tracking is unavailable for a terminal fulfillment',
+        "Tracking is unavailable for a terminal fulfillment",
       );
     }
 
@@ -1159,7 +1177,9 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
     failed: number;
   }> {
     if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 100) {
-      throw new BadRequestException('Tracking batch size must be between 1 and 100');
+      throw new BadRequestException(
+        "Tracking batch size must be between 1 and 100",
+      );
     }
 
     const result = await this.database.query<{
@@ -1188,10 +1208,7 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
     // Each shipment is isolated so a single provider failure cannot stop the batch.
     for (const fulfillment of result.rows) {
       try {
-        await this.trackFulfillmentRecord(
-          fulfillment.order_id,
-          fulfillment,
-        );
+        await this.trackFulfillmentRecord(fulfillment.order_id, fulfillment);
         succeeded += 1;
       } catch {
         failed += 1;
@@ -1246,7 +1263,7 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
     // Return the same not-found response for nonexistent orders and orders
     // owned by another customer, preventing order-existence disclosure.
     if (result.rows.length === 0) {
-      throw new NotFoundException('Order not found');
+      throw new NotFoundException("Order not found");
     }
 
     const fulfillments = new Map<
@@ -1299,10 +1316,7 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
     };
   }
 
-  async getSellerFulfillment(
-    orderId: string,
-    userId: string,
-  ) {
+  async getSellerFulfillment(orderId: string, userId: string) {
     const sellerId = await this.sellers.getSellerIdByUserId(userId);
 
     const fulfillment = await this.database.query<{
@@ -1311,6 +1325,10 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
       seller_id: string;
       status: string;
       provider_configuration_id: string | null;
+      logistics_quotation_id: string | null;
+      delivery_fee_minor: string | number;
+      delivery_currency: string | null;
+      provider_name: string | null;
       tracking_reference: string | null;
       origin_snapshot: unknown;
       destination_snapshot: unknown;
@@ -1339,21 +1357,29 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
     }>(
       `
         SELECT
-          id,
-          order_id,
-          seller_id,
-          status,
-          provider_configuration_id,
-          tracking_reference,
-          origin_snapshot,
-          destination_snapshot,
-          selected_office_id,
-          selected_office_snapshot,
-          created_at,
-          updated_at
-        FROM marketplace_fulfillments
-        WHERE order_id = $1
-          AND seller_id = $2
+          fulfillment.id,
+          fulfillment.order_id,
+          fulfillment.seller_id,
+          fulfillment.status,
+          fulfillment.provider_configuration_id,
+          fulfillment.logistics_quotation_id,
+          fulfillment.delivery_fee_minor,
+          fulfillment.delivery_currency,
+          provider.name AS provider_name,
+          fulfillment.tracking_reference,
+          fulfillment.origin_snapshot,
+          fulfillment.destination_snapshot,
+          fulfillment.selected_office_id,
+          fulfillment.selected_office_snapshot,
+          fulfillment.created_at,
+          fulfillment.updated_at
+        FROM marketplace_fulfillments fulfillment
+        LEFT JOIN provider_configurations configuration
+          ON configuration.id = fulfillment.provider_configuration_id
+        LEFT JOIN api_providers provider
+          ON provider.id = configuration.provider_id
+        WHERE fulfillment.order_id = $1
+          AND fulfillment.seller_id = $2
         LIMIT 1
       `,
       [orderId, sellerId],
@@ -1361,7 +1387,7 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
 
     if (fulfillment.rowCount === 0) {
       throw new NotFoundException(
-        'Fulfillment not found for this seller and order',
+        "Fulfillment not found for this seller and order",
       );
     }
 
@@ -1389,5 +1415,61 @@ providerConfiguration: await this.providerExecutionConfiguration(registration),
       items: items.rows,
     };
   }
+}
 
+function parseDeliveryAddressSnapshot(
+  value: Record<string, unknown> | string | null,
+): {
+  recipientName: string;
+  recipientPhone: string;
+} | null {
+  let snapshot: Record<string, unknown> | null;
+  if (typeof value === "string") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      snapshot =
+        parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
+    } catch {
+      return null;
+    }
+  } else {
+    snapshot = value;
+  }
+  if (
+    !snapshot ||
+    typeof snapshot.recipientName !== "string" ||
+    typeof snapshot.recipientPhone !== "string"
+  ) {
+    return null;
+  }
+  return {
+    recipientName: snapshot.recipientName,
+    recipientPhone: snapshot.recipientPhone,
+  };
+}
+
+function toFulfillmentAddressSnapshot(
+  value: Record<string, unknown>,
+): Record<string, unknown> {
+  for (const key of ["addressLine1", "city", "countryCode"] as const) {
+    if (typeof value[key] !== "string" || value[key] === "") {
+      throw new ConflictException(
+        "The consumed delivery quotation contains an invalid address snapshot",
+      );
+    }
+  }
+  return {
+    address_line1: value.addressLine1,
+    address_line2:
+      typeof value.addressLine2 === "string" ? value.addressLine2 : null,
+    city: value.city,
+    state_province:
+      typeof value.stateProvince === "string" ? value.stateProvince : null,
+    postal_code: typeof value.postalCode === "string" ? value.postalCode : null,
+    country_code: value.countryCode,
+    latitude: typeof value.latitude === "number" ? value.latitude : null,
+    longitude: typeof value.longitude === "number" ? value.longitude : null,
+  };
 }

@@ -10,11 +10,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
+import { Roles } from '../../common/auth/auth.decorators';
 import { FeatureGuard } from '../../common/features/feature.guard';
 import { RequiresFeature } from '../../common/features/feature.decorator';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { AddMarketplaceCartItemDto } from './dto/add-marketplace-cart-item.dto';
 import { CheckoutMarketplaceCartDto } from './dto/checkout-marketplace-cart.dto';
+import { RequestMarketplaceDeliveryQuotationsDto } from './dto/request-marketplace-delivery-quotations.dto';
 import { UpdateMarketplaceCartItemDto } from './dto/update-marketplace-cart-item.dto';
 import { MarketplaceCartService } from './marketplace-cart.service';
 
@@ -29,6 +31,14 @@ export class MarketplaceCartController {
     return this.carts.getCustomerOrders(user.id);
   }
 
+  @Get('orders/:orderId')
+  getCustomerOrderDetails(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+  ) {
+    return this.carts.getCustomerOrderDetails(user.id, orderId);
+  }
+
   @Get()
   getCart(@CurrentUser() user: AuthenticatedUser) {
     return this.carts.getCart(user.id);
@@ -39,7 +49,23 @@ export class MarketplaceCartController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CheckoutMarketplaceCartDto,
   ) {
-    return this.carts.checkout(user.id, dto.customerAddressId);
+    return this.carts.checkout(
+      user.id,
+      dto.customerAddressId,
+      dto.quotationSelections,
+    );
+  }
+
+  @Post('delivery-quotations')
+  @Roles('CUSTOMER')
+  requestDeliveryQuotations(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: RequestMarketplaceDeliveryQuotationsDto,
+  ) {
+    return this.carts.getDeliveryQuotations(
+      user.id,
+      dto.customerAddressId,
+    );
   }
 
   @Post('items')

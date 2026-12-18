@@ -9,7 +9,8 @@ describe('MarketplaceCatalogService', () => {
   const database = {
     query: jest.fn<ReturnType<Query>, Parameters<Query>>(),
   };
-  const service = new MarketplaceCatalogService(database as never);
+  const productAttributes = { getPublicAssignments: jest.fn().mockResolvedValue([]) };
+  const service = new MarketplaceCatalogService(database as never, productAttributes as never);
   const product = {
     id: 'product-id',
     category_id: 'category-id',
@@ -109,6 +110,34 @@ describe('MarketplaceCatalogService', () => {
     );
   });
 
+  it('keeps variant products unavailable when every variant is disabled', async () => {
+    database.query
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            ...product,
+            price_minor: null,
+            currency: null,
+            has_variants: true,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+
+    await expect(service.getProduct(product.id)).resolves.toMatchObject({
+      id: product.id,
+      hasVariants: true,
+      priceMinor: null,
+      currency: null,
+      variants: [],
+    });
+
+    expect(database.query).toHaveBeenCalledTimes(2);
+    expect(database.query.mock.calls[0]?.[0]).toContain('has_variants');
+    expect(database.query.mock.calls[1]?.[0]).toContain(
+      'variant.enabled = true',
+    );
+  });
   it('does not expose missing products', async () => {
     database.query.mockResolvedValueOnce({ rows: [] });
 

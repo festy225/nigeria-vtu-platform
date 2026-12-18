@@ -9,6 +9,7 @@ import {
   type AdminProviderRecord,
   type AdminProviderConfiguration,
   type AdminProviderHealth,
+  type AdminLogisticsOperationsOverview,
 } from "@/lib/api";
 import { Badge, Button, Card } from "@/components/ui/primitives";
 
@@ -40,6 +41,8 @@ function ProviderAdministration() {
     AdminProviderConfiguration[]
   >([]);
   const [health, setHealth] = useState<AdminProviderHealth[]>([]);
+  const [logisticsOverview, setLogisticsOverview] =
+    useState<AdminLogisticsOperationsOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
@@ -48,6 +51,13 @@ function ProviderAdministration() {
   const [notice, setNotice] = useState("");
   const [showProviderForm, setShowProviderForm] = useState(false);
   const [showConfigurationForm, setShowConfigurationForm] = useState(false);
+  const [editingProvider, setEditingProvider] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [editProviderName, setEditProviderName] = useState("");
+  const [editProviderStatus, setEditProviderStatus] = useState("DISABLED");
+  const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [editCapabilitiesJson, setEditCapabilitiesJson] = useState("{}");
+  const [editMetadataJson, setEditMetadataJson] = useState("{}");
 
   const [providerName, setProviderName] = useState("");
   const [adapterKey, setAdapterKey] = useState("");
@@ -114,6 +124,13 @@ function ProviderAdministration() {
       setDetailsLoading(false);
     }
   }, []);
+  const loadLogisticsOverview = useCallback(async () => {
+    try {
+      setLogisticsOverview(await api.getAdminLogisticsOperationsOverview());
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    }
+  }, []);
 
   useEffect(() => {
     void loadProviders();
@@ -122,6 +139,66 @@ function ProviderAdministration() {
   useEffect(() => {
     void loadDetails(selectedId);
   }, [selectedId, loadDetails]);
+
+  useEffect(() => {
+    if (isSuperAdmin) void loadLogisticsOverview();
+  }, [isSuperAdmin, loadLogisticsOverview]);
+
+  function beginEditProvider(provider: AdminProviderRecord) {
+    setEditProviderName(provider.name);
+    setEditProviderStatus(provider.status);
+    setEditBaseUrl(provider.baseUrl ?? "");
+    setEditCapabilitiesJson(JSON.stringify(provider.capabilities ?? {}, null, 2));
+    setEditMetadataJson(JSON.stringify(provider.metadata ?? {}, null, 2));
+    setEditingProvider(true);
+    setError("");
+    setNotice("");
+  }
+
+  async function submitProviderUpdate(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedProvider || !isSuperAdmin) return;
+    setSavingProvider(true);
+    setError("");
+    setNotice("");
+    try {
+      const capabilities = parseObject(editCapabilitiesJson, "Capabilities");
+      const metadata = parseObject(editMetadataJson, "Metadata");
+      await api.updateAdminProvider(selectedProvider.id, {
+        name: editProviderName.trim(),
+        status: editProviderStatus,
+        baseUrl: editBaseUrl.trim() || null,
+        ...(capabilities ? { capabilities } : {}),
+        ...(metadata ? { metadata } : {}),
+      });
+      setEditingProvider(false);
+      setNotice("Provider settings updated.");
+      await Promise.all([
+        loadProviders(selectedProvider.id),
+        loadLogisticsOverview(),
+      ]);
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setSavingProvider(false);
+    }
+  }
+
+  async function testConnection(providerId: string) {
+    setTestingConnection(true);
+    setError("");
+    setNotice("");
+    try {
+      const result =
+        await api.testAdminLogisticsProviderConnection(providerId);
+      setNotice(`Connection status: ${result.status.replace(/_/g, " ")}.`);
+      await loadLogisticsOverview();
+    } catch (requestError) {
+      setError(errorMessage(requestError));
+    } finally {
+      setTestingConnection(false);
+    }
+  }
 
   async function submitProvider(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -159,24 +236,26 @@ function ProviderAdministration() {
     try {
       const trimmedSecretRef = secretRef.trim();
       const validEnvReference = /^env:[A-Z][A-Z0-9_]*$/.test(trimmedSecretRef);
-      const validFlutterwaveVaultReference =
-        selectedProvider?.adapterKey === "FLUTTERWAVE" &&
+      const validProviderVaultReference =
+        (selectedProvider?.adapterKey === "FLUTTERWAVE" ||
+          selectedProvider?.capabilities.logistics === true) &&
         trimmedSecretRef === "vault:" + selectedId + ":api_secret";
 
-      if (!validEnvReference && !validFlutterwaveVaultReference) {
+      if (!validEnvReference && !validProviderVaultReference) {
         throw new Error(
-          "Use env:VARIABLE_NAME, or vault:<this Flutterwave provider ID>:api_secret."
+          "Use env:VARIABLE_NAME, or this provider's vault:<provider ID>:api_secret reference."
         );
       }
 
       const trimmedWebhookSecretRef = webhookSecretRef.trim();
       const validWebhookVaultReference =
-        selectedProvider?.adapterKey === "FLUTTERWAVE" &&
+        (selectedProvider?.adapterKey === "FLUTTERWAVE" ||
+          selectedProvider?.capabilities.logistics === true) &&
         trimmedWebhookSecretRef === "vault:" + selectedId + ":webhook_secret";
 
       if (trimmedWebhookSecretRef && !validWebhookVaultReference) {
         throw new Error(
-          "Use vault:<this Flutterwave provider ID>:webhook_secret for the webhook secret reference."
+          "Use this provider's vault:<provider ID>:webhook_secret reference."
         );
       }
 
@@ -255,23 +334,25 @@ function ProviderAdministration() {
       const trimmedWebhookSecretRef = editWebhookSecretRef.trim();
 
       const validEnvReference = /^env:[A-Z][A-Z0-9_]*$/.test(trimmedSecretRef);
-      const validFlutterwaveVaultReference =
-        selectedProvider?.adapterKey === "FLUTTERWAVE" &&
+      const validProviderVaultReference =
+        (selectedProvider?.adapterKey === "FLUTTERWAVE" ||
+          selectedProvider?.capabilities.logistics === true) &&
         trimmedSecretRef === "vault:" + selectedId + ":api_secret";
 
-      if (!validEnvReference && !validFlutterwaveVaultReference) {
+      if (!validEnvReference && !validProviderVaultReference) {
         throw new Error(
-          "Use env:VARIABLE_NAME, or vault:<this Flutterwave provider ID>:api_secret."
+          "Use env:VARIABLE_NAME, or this provider's vault:<provider ID>:api_secret reference."
         );
       }
 
       const validWebhookVaultReference =
-        selectedProvider?.adapterKey === "FLUTTERWAVE" &&
+        (selectedProvider?.adapterKey === "FLUTTERWAVE" ||
+          selectedProvider?.capabilities.logistics === true) &&
         trimmedWebhookSecretRef === "vault:" + selectedId + ":webhook_secret";
 
       if (trimmedWebhookSecretRef && !validWebhookVaultReference) {
         throw new Error(
-          "Use vault:<this Flutterwave provider ID>:webhook_secret for the webhook secret reference."
+          "Use this provider's vault:<provider ID>:webhook_secret reference."
         );
       }
 
@@ -352,6 +433,89 @@ function ProviderAdministration() {
         >
           {notice}
         </div>
+      )}
+      {isSuperAdmin && (
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold text-white">
+                Logistics operations
+              </h2>
+              <p className="mt-1 text-sm text-slate-400">
+                Integration state is based on registered runtime adapters; no carrier connection is implied by configuration alone.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void loadLogisticsOverview()}
+            >
+              Refresh operations
+            </Button>
+          </div>
+          {!logisticsOverview ? (
+            <p className="mt-4 text-sm text-slate-400">
+              Logistics operations are unavailable until the overview loads.
+            </p>
+          ) : (
+            <>
+              <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {logisticsOverview.providers.map((provider) => (
+                  <div key={provider.id} className="rounded-xl border border-slate-200 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-100">{provider.name}</span>
+                      <Badge tone={provider.integrationStatus === "NOT_CONNECTED" ? "warning" : "neutral"}>
+                        {provider.integrationStatus.replace(/_/g, " ")}
+                      </Badge>
+                    </div>
+                    <p className="mt-2 text-xs text-slate-400">
+                      {provider.enabledConfigurations} enabled configurations · {provider.quotationCount} quotations · {provider.fulfillmentCount} fulfillments
+                    </p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      {provider.succeededEvents} successful operations · {provider.failedEvents} failed/unavailable
+                    </p>
+                  </div>
+                ))}
+                {logisticsOverview.providers.length === 0 && (
+                  <p className="text-sm text-slate-400">
+                    No logistics providers are configured.
+                  </p>
+                )}
+              </div>
+              <div className="mt-5">
+                <h3 className="font-semibold text-slate-100">Recent logistics events</h3>
+                {logisticsOverview.recentEvents.length === 0 ? (
+                  <p className="mt-2 text-sm text-slate-400">No recorded events.</p>
+                ) : (
+                  <div className="mt-2 overflow-x-auto">
+                    <table className="min-w-full text-left text-xs">
+                      <thead className="text-slate-400">
+                        <tr>
+                          <th className="px-2 py-2">Provider</th>
+                          <th className="px-2 py-2">Operation</th>
+                          <th className="px-2 py-2">Outcome</th>
+                          <th className="px-2 py-2">Error code</th>
+                          <th className="px-2 py-2">Time</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {logisticsOverview.recentEvents.map((event) => (
+                          <tr key={event.id} className="border-t border-slate-700">
+                            <td className="px-2 py-2 text-slate-200">{event.providerName}</td>
+                            <td className="px-2 py-2 text-slate-300">{event.eventType}</td>
+                            <td className="px-2 py-2 text-slate-300">{event.outcome}</td>
+                            <td className="px-2 py-2 font-mono text-slate-400">{event.errorCode ?? "—"}</td>
+                            <td className="px-2 py-2 text-slate-400">{new Date(event.occurredAt).toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </Card>
       )}
       {showProviderForm && (
         <Card>
@@ -496,7 +660,41 @@ function ProviderAdministration() {
                   records.
                 </p>
               </div>
-              {selectedProvider && <Badge>{selectedProvider.status}</Badge>}
+              {selectedProvider && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge>{selectedProvider.status}</Badge>
+                  {selectedProvider.capabilities.logistics === true && (
+                    <>
+                      <Badge tone={
+                        selectedProvider.integrationStatus === "NOT_CONNECTED"
+                          ? "warning"
+                          : "neutral"
+                      }>
+                        {selectedProvider.integrationStatus.replace(/_/g, " ")}
+                      </Badge>
+                      {isSuperAdmin && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={testingConnection}
+                          onClick={() => void testConnection(selectedProvider.id)}
+                        >
+                          {testingConnection ? "Testing…" : "Test connection"}
+                        </Button>
+                      )}
+                    </>
+                  )}
+                  {isSuperAdmin && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => beginEditProvider(selectedProvider)}
+                    >
+                      Edit provider
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
             {!selectedProvider ? (
               <p className="mt-4 text-sm text-slate-400">
@@ -546,6 +744,81 @@ function ProviderAdministration() {
                 </div>
               </dl>
             )}
+            {editingProvider && isSuperAdmin && selectedProvider && (
+              <form
+                onSubmit={submitProviderUpdate}
+                className="mt-5 space-y-4 rounded-xl border border-slate-200 p-4"
+              >
+                <h3 className="font-semibold text-slate-100">Edit provider settings</h3>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="text-sm text-slate-300">
+                    Provider name
+                    <input
+                      required
+                      maxLength={160}
+                      value={editProviderName}
+                      onChange={(event) => setEditProviderName(event.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                    />
+                  </label>
+                  <label className="text-sm text-slate-300">
+                    Status
+                    <select
+                      value={editProviderStatus}
+                      onChange={(event) => setEditProviderStatus(event.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                    >
+                      {["ACTIVE", "DEGRADED", "MAINTENANCE", "DISABLED", "UNHEALTHY"].map((status) => (
+                        <option key={status} value={status}>{status}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="text-sm text-slate-300 sm:col-span-2">
+                    Base URL
+                    <input
+                      type="url"
+                      value={editBaseUrl}
+                      onChange={(event) => setEditBaseUrl(event.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                      placeholder="Leave blank if not applicable"
+                    />
+                  </label>
+                  <label className="text-sm text-slate-300">
+                    Capabilities JSON
+                    <textarea
+                      rows={5}
+                      value={editCapabilitiesJson}
+                      onChange={(event) => setEditCapabilitiesJson(event.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                    />
+                  </label>
+                  <label className="text-sm text-slate-300">
+                    Provider metadata JSON (service-area and environment settings)
+                    <textarea
+                      rows={5}
+                      value={editMetadataJson}
+                      onChange={(event) => setEditMetadataJson(event.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                    />
+                  </label>
+                </div>
+                <p className="text-xs text-slate-400">
+                  Store service areas and non-secret settings only. Credentials belong in the encrypted vault. A logistics provider remains unavailable until a production adapter is registered and connected.
+                </p>
+                <div className="flex gap-2">
+                  <Button type="submit" disabled={savingProvider}>
+                    {savingProvider ? "Saving…" : "Save provider"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setEditingProvider(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            )}
           </Card>
 
           {isSuperAdmin && selectedProvider?.adapterKey === "FLUTTERWAVE" && (
@@ -582,9 +855,7 @@ function ProviderAdministration() {
                 className="mt-5 space-y-4 rounded-xl border border-slate-200 p-4"
               >
                 <p className="text-sm text-slate-500">
-                  Enter server-side secret references only. For Flutterwave,
-                  the API and webhook secrets must be stored in the provider
-                  vault. Never paste actual secret values here.
+                  Enter server-side secret references only. Provider secrets stay in the encrypted vault; never paste secret values into configuration.
                 </p>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <label className="block text-sm text-slate-300">
@@ -621,7 +892,8 @@ function ProviderAdministration() {
                       placeholder="env:CHIMZO_PROVIDER_SECRET"
                     />
                   </label>
-                  {selectedProvider.adapterKey === "FLUTTERWAVE" && (
+                  {(selectedProvider.adapterKey === "FLUTTERWAVE" ||
+                    selectedProvider.capabilities.logistics === true) && (
                     <label className="block text-sm text-slate-300 sm:col-span-2">
                       Webhook secret reference (optional)
                       <input

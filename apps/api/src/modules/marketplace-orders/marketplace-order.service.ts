@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -14,6 +15,8 @@ export interface CreateMarketplaceOrderItem {
   productId: string;
   variantId?: string;
   quantity: number;
+  productAttributeSelections?: Array<{ attributeId: string; valueIds: string[] }>;
+  productAttributeSelectionsSignature?: string;
 }
 
 interface ProductSnapshotRow {
@@ -34,10 +37,19 @@ export interface AttributeSnapshotRow {
   value: string;
 }
 
+export interface ProductAttributeSelectionSnapshot {
+  attributeId: string;
+  attributeCode: string;
+  attributeName: string;
+  values: Array<{ valueId: string; valueCode: string; value: string }>;
+}
+
 interface ResolvedOrderItem extends ProductSnapshotRow {
   variant_id: string | null;
   sku_snapshot: string | null;
   variant_description_snapshot: AttributeSnapshotRow[];
+  product_attribute_selections_snapshot: ProductAttributeSelectionSnapshot[];
+  product_attribute_selections_signature: string;
   quantity: number;
   unit_price_minor: number;
   line_total_minor: number;
@@ -50,6 +62,7 @@ interface MarketplaceOrderRow {
   status: string;
   currency: CurrencyCode;
   subtotal_minor: string | number;
+  delivery_fee_minor: string | number;
   total_minor: string | number;
   created_at: Date;
   updated_at: Date;
@@ -104,14 +117,17 @@ export class MarketplaceOrderService {
     client: PoolClient,
     customerId: string,
     items: CreateMarketplaceOrderItem[],
+    deliveryFeeMinor = 0,
   ) {
     this.validateItems(items);
+    this.validateDeliveryFee(deliveryFeeMinor);
     return this.createOrder(
       client,
       customerId,
       items,
       'PENDING_PAYMENT',
       true,
+      deliveryFeeMinor,
     );
   }
 
@@ -122,7 +138,8 @@ export class MarketplaceOrderService {
   ) {
     const orderResult = await client.query<MarketplaceOrderRow>(
       `SELECT id, order_number::text, status, currency,
-              subtotal_minor, total_minor, created_at, updated_at
+              subtotal_minor, delivery_fee_minor, total_minor,
+              created_at, updated_at
        FROM marketplace_orders
        WHERE id = $1 AND customer_id = $2
          AND status = 'PENDING_PAYMENT'`,
@@ -147,8 +164,10 @@ export class MarketplaceOrderService {
       product_description_snapshot: string;
       sku_snapshot: string | null;
       variant_description_snapshot: AttributeSnapshotRow[];
+      product_attribute_selections_snapshot: ProductAttributeSelectionSnapshot[];
     }>(
       `SELECT product_id, variant_id, seller_id, seller_name_snapshot,
+              product_attribute_selections_snapshot,
               quantity, unit_price_minor, line_total_minor, currency,
               product_name_snapshot, product_description_snapshot,
               sku_snapshot, variant_description_snapshot
@@ -366,8 +385,12 @@ export class MarketplaceOrderService {
     orderId: string,
     targetStatus: 'PLACED' | 'CANCELLED',
   ): Promise<void> {
-    const result = await client.query<{ id: string; status: string }>(
-      `SELECT id, status
+    const result = await client.query<{
+      id: string;
+      customer_id: string;
+      status: string;
+    }>(
+      `SELECT id, customer_id, status
        FROM marketplace_orders
        WHERE id = $1
        FOR UPDATE`,
@@ -398,6 +421,17 @@ export class MarketplaceOrderService {
         'Marketplace order is no longer awaiting payment',
       );
     }
+    await this.audit.record(
+      {
+        actorId: order.customer_id,
+        action: 'MARKETPLACE_ORDER_STATUS_CHANGED',
+        resourceType: 'MARKETPLACE_ORDER',
+        resourceId: orderId,
+        beforeData: { status: order.status },
+        afterData: { status: targetStatus },
+      },
+      client,
+    );
   }
 
   private async createOrder(
@@ -406,6 +440,7 @@ export class MarketplaceOrderService {
     items: CreateMarketplaceOrderItem[],
     status: MarketplaceOrderStatus,
     reserveInventory: boolean,
+    deliveryFeeMinor = 0,
   ) {
     const resolvedItems: ResolvedOrderItem[] = [];
     for (const item of items) {
@@ -423,15 +458,21 @@ export class MarketplaceOrderService {
       0n,
     );
     const subtotalMinor = this.toSafeMinor(subtotal);
+    this.validateDeliveryFee(deliveryFeeMinor);
+    const totalMinor = this.toSafeMinor(
+      subtotal + BigInt(deliveryFeeMinor),
+    );
 
     const orderResult = await client.query<MarketplaceOrderRow>(
       `INSERT INTO marketplace_orders (
-           customer_id, currency, subtotal_minor, total_minor
+           customer_id, currency, subtotal_minor,
+           delivery_fee_minor, total_minor
          )
-         VALUES ($1, $2::currency_code, $3, $3)
+         VALUES ($1, $2::currency_code, $3, $4, $5)
          RETURNING id, order_number::text, status, currency,
-                   subtotal_minor, total_minor, created_at, updated_at`,
-      [customerId, currency, subtotalMinor],
+                   subtotal_minor, delivery_fee_minor, total_minor,
+                   created_at, updated_at`,
+      [customerId, currency, subtotalMinor, deliveryFeeMinor, totalMinor],
     );
     const order = orderResult.rows[0];
     if (status !== 'DRAFT') {
@@ -454,11 +495,13 @@ export class MarketplaceOrderService {
              unit_price_minor, line_total_minor, currency,
              product_name_snapshot, product_description_snapshot,
              seller_name_snapshot, sku_snapshot,
-             variant_description_snapshot
+             variant_description_snapshot,
+             product_attribute_selections_snapshot,
+             product_attribute_selections_signature
            )
            VALUES (
              $1, $2, $3, $4, $5, $6, $7, $8::currency_code,
-             $9, $10, $11, $12, $13::jsonb
+             $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15
            )
          RETURNING id`,
         [
@@ -475,6 +518,8 @@ export class MarketplaceOrderService {
           item.seller_name,
           item.sku_snapshot,
           JSON.stringify(item.variant_description_snapshot),
+          JSON.stringify(item.product_attribute_selections_snapshot),
+          item.product_attribute_selections_signature,
         ],
       );
       if (reserveInventory) {
@@ -500,6 +545,7 @@ export class MarketplaceOrderService {
           status: order.status,
           itemCount: resolvedItems.length,
           subtotalMinor: subtotalMinor.toString(),
+          deliveryFeeMinor: deliveryFeeMinor.toString(),
           currency,
         },
       },
@@ -522,6 +568,7 @@ export class MarketplaceOrderService {
         product_description_snapshot: item.product_description,
         sku_snapshot: item.sku_snapshot,
         variant_description_snapshot: item.variant_description_snapshot,
+        product_attribute_selections_snapshot: item.product_attribute_selections_snapshot,
       })),
     );
   }
@@ -592,6 +639,7 @@ export class MarketplaceOrderService {
       product_description_snapshot: string;
       sku_snapshot: string | null;
       variant_description_snapshot: AttributeSnapshotRow[];
+      product_attribute_selections_snapshot: ProductAttributeSelectionSnapshot[];
     }>,
   ) {
     return {
@@ -601,6 +649,7 @@ export class MarketplaceOrderService {
       status: order.status,
       currency: order.currency,
       subtotalMinor: this.toSafeMinor(order.subtotal_minor),
+      deliveryFeeMinor: this.toSafeMinor(order.delivery_fee_minor),
       totalMinor: this.toSafeMinor(order.total_minor),
       items: items.map((item) => ({
         productId: item.product_id,
@@ -615,12 +664,185 @@ export class MarketplaceOrderService {
         productDescription: item.product_description_snapshot,
         sku: item.sku_snapshot,
         variantDescription: item.variant_description_snapshot,
+        productAttributeSelections: item.product_attribute_selections_snapshot,
       })),
       createdAt: order.created_at,
       updatedAt: order.updated_at,
     };
   }
 
+  private validateDeliveryFee(deliveryFeeMinor: number): void {
+    if (!Number.isSafeInteger(deliveryFeeMinor) || deliveryFeeMinor < 0) {
+      throw new BadRequestException(
+        'Marketplace delivery fee must be a non-negative safe integer',
+      );
+    }
+  }
+
+  private createProductAttributeSelectionSignature(
+    selections: Array<{ attributeId: string; valueIds: string[] }>,
+  ): string {
+    const canonical = selections
+      .map((selection) => ({
+        attributeId: selection.attributeId,
+        valueIds: [...selection.valueIds].sort(),
+      }))
+      .sort((a, b) => a.attributeId.localeCompare(b.attributeId));
+
+    return createHash('sha256')
+      .update(JSON.stringify(canonical))
+      .digest('hex');
+  }
+
+  private async resolveProductAttributeSelections(
+    client: PoolClient,
+    productId: string,
+    submittedSelections: Array<{ attributeId: string; valueIds: string[] }> = [],
+    submittedSignature?: string,
+  ): Promise<{
+    snapshot: ProductAttributeSelectionSnapshot[];
+    signature: string;
+  }> {
+    const result = await client.query<{
+      attributeId: string;
+      attributeCode: string;
+      attributeName: string;
+      attributeType: string;
+      customerSelectable: boolean;
+      customerSelectionRequired: boolean;
+      variantDefining: boolean;
+      valueId: string | null;
+      valueCode: string | null;
+      value: string | null;
+    }>(
+      `SELECT attribute.id AS "attributeId",
+              attribute.code AS "attributeCode",
+              attribute.name AS "attributeName",
+              attribute.attribute_type AS "attributeType",
+              assignment.customer_selectable AS "customerSelectable",
+              assignment.customer_selection_required AS "customerSelectionRequired",
+              attribute.variant_defining AS "variantDefining",
+              attribute_value.id AS "valueId",
+              attribute_value.code AS "valueCode",
+              attribute_value.value
+       FROM marketplace_product_attribute_assignments assignment
+       JOIN marketplace_product_attributes attribute
+         ON attribute.id = assignment.attribute_id
+        AND attribute.category_id = assignment.category_id
+        AND attribute.enabled = true
+       LEFT JOIN marketplace_product_attribute_assignment_values assignment_value
+         ON assignment_value.product_id = assignment.product_id
+        AND assignment_value.attribute_id = assignment.attribute_id
+       LEFT JOIN marketplace_product_attribute_values attribute_value
+         ON attribute_value.id = assignment_value.attribute_value_id
+        AND attribute_value.attribute_id = attribute.id
+        AND attribute_value.enabled = true
+       WHERE assignment.product_id = $1
+         AND attribute.attribute_type IN ('SELECT', 'MULTI_SELECT')
+       ORDER BY attribute.sort_order, attribute.id, attribute_value.sort_order, attribute_value.id`,
+      [productId],
+    );
+
+    const allowed = new Map<string, {
+      code: string;
+      name: string;
+      type: string;
+      customerSelectable: boolean;
+      customerSelectionRequired: boolean;
+      variantDefining: boolean;
+      values: Map<string, { valueCode: string; value: string }>;
+    }>();
+
+    for (const row of result.rows) {
+      let entry = allowed.get(row.attributeId);
+      if (!entry) {
+        entry = {
+          code: row.attributeCode,
+          name: row.attributeName,
+          type: row.attributeType,
+          customerSelectable: row.customerSelectable,
+          customerSelectionRequired: row.customerSelectionRequired,
+          variantDefining: row.variantDefining,
+          values: new Map(),
+        };
+        allowed.set(row.attributeId, entry);
+      }
+      if (row.valueId && row.valueCode && row.value !== null) {
+        entry.values.set(row.valueId, {
+          valueCode: row.valueCode,
+          value: row.value,
+        });
+      }
+    }
+
+    const submitted = new Map<string, string[]>();
+    for (const selection of submittedSelections) {
+      if (submitted.has(selection.attributeId)) {
+        throw new BadRequestException('Duplicate product specification selection.');
+      }
+      if (!Array.isArray(selection.valueIds) || selection.valueIds.length === 0) {
+        throw new BadRequestException('Select at least one value for each chosen specification.');
+      }
+      if (new Set(selection.valueIds).size !== selection.valueIds.length) {
+        throw new BadRequestException('Duplicate values are not allowed for a specification.');
+      }
+      submitted.set(selection.attributeId, [...selection.valueIds].sort());
+    }
+
+    for (const [attributeId, entry] of allowed) {
+      const selected = submitted.get(attributeId) ?? [];
+      if (entry.variantDefining && selected.length > 0) {
+        throw new BadRequestException('Variant specifications must be selected using the variant selector.');
+      }
+      if (!entry.customerSelectable && selected.length > 0) {
+        throw new BadRequestException('This product specification cannot be selected by customers.');
+      }
+      if (entry.customerSelectable && entry.customerSelectionRequired && selected.length === 0) {
+        throw new BadRequestException('Please select all required product specifications.');
+      }
+      if (entry.type === 'SELECT' && selected.length > 1) {
+        throw new BadRequestException('Only one value can be selected for this specification.');
+      }
+      for (const valueId of selected) {
+        if (!entry.values.has(valueId)) {
+          throw new BadRequestException('One or more selected product specification values are invalid.');
+        }
+      }
+    }
+
+    for (const attributeId of submitted.keys()) {
+      if (!allowed.has(attributeId)) {
+        throw new BadRequestException('A selected specification is not available for this product.');
+      }
+    }
+
+    const normalized = Array.from(submitted.entries())
+      .map(([attributeId, valueIds]) => ({ attributeId, valueIds }));
+    const signature = this.createProductAttributeSelectionSignature(normalized);
+
+    if (submittedSignature !== undefined && submittedSignature !== signature) {
+      throw new BadRequestException('The product specification selections do not match the cart item.');
+    }
+
+    const snapshot: ProductAttributeSelectionSnapshot[] = [];
+    for (const selection of normalized) {
+      const attributeId = selection.attributeId;
+      const valueIds = selection.valueIds;
+      const entry = allowed.get(attributeId)!;
+      snapshot.push({
+        attributeId,
+        attributeCode: entry.code,
+        attributeName: entry.name,
+        values: valueIds.map((valueId) => ({
+          valueId,
+          valueCode: entry.values.get(valueId)!.valueCode,
+          value: entry.values.get(valueId)!.value,
+        })),
+      });
+    }
+
+    return { snapshot, signature };
+  }
   private async resolveItem(
     client: PoolClient,
     item: CreateMarketplaceOrderItem,
@@ -647,6 +869,13 @@ export class MarketplaceOrderService {
       throw new NotFoundException('Marketplace product not found');
     }
 
+    const productSelections = await this.resolveProductAttributeSelections(
+      client,
+      product.id,
+      item.productAttributeSelections ?? [],
+      item.productAttributeSelectionsSignature,
+    );
+
     if (!item.variantId) {
       const price = await this.prices.resolveSimpleProduct(
         client,
@@ -661,6 +890,8 @@ export class MarketplaceOrderService {
         variant_id: null,
         sku_snapshot: null,
         variant_description_snapshot: [],
+        product_attribute_selections_snapshot: productSelections.snapshot,
+        product_attribute_selections_signature: productSelections.signature,
         quantity: item.quantity,
         unit_price_minor: price.priceMinor,
         line_total_minor: lineTotal,
@@ -706,6 +937,8 @@ export class MarketplaceOrderService {
       variant_id: variant.id,
       sku_snapshot: variant.sku,
       variant_description_snapshot: attributeResult.rows,
+      product_attribute_selections_snapshot: productSelections.snapshot,
+      product_attribute_selections_signature: productSelections.signature,
       quantity: item.quantity,
       unit_price_minor: unitPriceMinor,
       line_total_minor: lineTotal,

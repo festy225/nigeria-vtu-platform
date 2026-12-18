@@ -317,6 +317,10 @@ export interface SellerFulfillment {
   seller_id: string;
   status: string;
   provider_configuration_id?: string | null;
+  logistics_quotation_id?: string | null;
+  delivery_fee_minor?: number | string;
+  delivery_currency?: CurrencyCode | null;
+  provider_name?: string | null;
   tracking_reference?: string | null;
   origin_snapshot?: Record<string, unknown> | null;
   destination_snapshot?: Record<string, unknown> | null;
@@ -390,9 +394,11 @@ export interface SellerOrder {
   status: string;
   currency: CurrencyCode;
   subtotalMinor: number;
+  deliveryFeeMinor: number;
   totalMinor: number;
   itemCount: number;
   sellerTotalMinor: number;
+  sellerDeliveryFeeMinor: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -533,6 +539,11 @@ export interface SellerProductAttributeAssignment {
   attributeId: string;
   code: string;
   name: string;
+  attributeType: string;
+  required: boolean;
+  variantDefining: boolean;
+  customerSelectable: boolean;
+  customerSelectionRequired: boolean;
   textValue?: string | null;
   values: Array<{
     id: string;
@@ -586,11 +597,57 @@ export interface SellerProductMedia {
 }
 export interface MarketplaceProductDetail extends MarketplaceProduct {
   variants: MarketplaceCatalogVariant[];
+  attributes: SellerProductAttributeAssignment[];
 }
 
 export interface MarketplaceCart {
   id: string | null;
+  pendingOrderId?: string | null;
+  pendingOrder?: {
+    id: string;
+    orderNumber: string;
+    status: string;
+    currency: CurrencyCode;
+    deliveryFeeMinor: number;
+    totalMinor: number;
+    paymentStatus: string | null;
+  } | null;
   items: MarketplaceCartItem[];
+  totals: Array<{
+    currency: CurrencyCode;
+    subtotalMinor: number;
+    totalMinor: number;
+  }>;
+}
+
+export interface MarketplaceDeliveryQuotation {
+  quotationId: string;
+  providerName: string;
+  deliveryFeeMinor: number;
+  currency: CurrencyCode;
+  estimatedDeliveryDurationMinutes?: number | null;
+  estimatedDeliveryDate?: string | null;
+  serviceType: string;
+  expiresAt: string;
+  simulated: boolean;
+  metadata: Record<string, unknown>;
+}
+
+export interface MarketplaceDeliveryShipment {
+  sellerId: string;
+  sellerName: string;
+  pickupLocationName: string | null;
+  status: 'QUOTED' | 'UNAVAILABLE' | 'NOT_CONFIGURED' | 'NOT_CONNECTED';
+  unavailableProviders: Array<{
+    providerName?: string;
+    status: string;
+    reason: string;
+  }>;
+  quotations: MarketplaceDeliveryQuotation[];
+}
+
+export interface MarketplaceDeliveryQuotationResponse {
+  shipments: MarketplaceDeliveryShipment[];
 }
 
 export interface MarketplaceCheckoutOrder {
@@ -599,6 +656,7 @@ export interface MarketplaceCheckoutOrder {
   status: string;
   currency: CurrencyCode;
   subtotalMinor: number;
+  deliveryFeeMinor: number;
   totalMinor: number;
   payment: {
     status: 'NOT_INITIATED';
@@ -611,8 +669,11 @@ export interface MarketplaceCustomerOrder {
   status: string;
   currency: CurrencyCode;
   subtotalMinor: number;
+  deliveryFeeMinor: number;
   totalMinor: number;
   createdAt: string;
+  items: MarketplaceCustomerOrderItem[];
+  fulfillments: MarketplaceCustomerOrderFulfillment[];
   payment: {
     id: string;
     reference: string | null;
@@ -621,6 +682,46 @@ export interface MarketplaceCustomerOrder {
     providerName: string | null;
     providerReference: string | null;
   } | null;
+}
+
+export interface MarketplaceCustomerOrderItem {
+  productId: string;
+  productName: string;
+  sellerName: string;
+  variantAttributes: Array<{
+    attributeName: string;
+    value: string;
+  }>;
+  quantity: number;
+  unitPriceMinor: number;
+  lineTotalMinor: number;
+  currency: CurrencyCode;
+  imageUrl: string | null;
+}
+
+export interface MarketplaceCustomerOrderFulfillment {
+  sellerId: string;
+  status: string;
+  trackingReference: string | null;
+  providerName?: string | null;
+  deliveryFeeMinor?: number | null;
+  currency?: CurrencyCode | null;
+  events?: Array<{
+    status: string;
+    providerStatus: string | null;
+    description: string | null;
+    location: string | null;
+    occurredAt: string;
+  }>;
+}
+
+export interface MarketplaceCustomerOrderDetail extends MarketplaceCustomerOrder {
+  updatedAt: string;
+  deliveryAddress: Record<string, unknown> | null;
+  statusHistory: Array<{
+    status: string;
+    changedAt: string;
+  }>;
 }
 
 export interface MarketplaceOrderPaymentStatus {
@@ -659,14 +760,28 @@ export interface MarketplaceCartItem {
   id: string;
   productId: string;
   productName: string;
+  sellerName: string;
   variantId: string | null;
   sku: string | null;
   variantAttributes: MarketplaceCatalogVariant['attributeValues'];
   quantity: number;
   availableQuantity: number | null;
-  unitPriceMinor: number;
-  lineTotalMinor: number;
-  currency: CurrencyCode;
+  unitPriceMinor: number | null;
+  lineTotalMinor: number | null;
+  currency: CurrencyCode | null;
+  imageUrl: string | null;
+  isAvailable: boolean;
+  unavailableReason: string | null;
+  productAttributeSelections: Array<{
+    attributeId: string;
+    attributeCode: string;
+    attributeName: string;
+    values: Array<{
+      valueId: string;
+      valueCode: string;
+      value: string;
+    }>;
+  }>;
 }
 export interface AdminUserRecord {
   id: string;
@@ -702,6 +817,8 @@ export interface AdminProviderRecord {
   status: string;
   baseUrl: string | null;
   capabilities: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+  integrationStatus: 'NOT_APPLICABLE' | 'NOT_CONFIGURED' | 'NOT_CONNECTED';
   createdAt: string;
   updatedAt: string;
 }
@@ -728,6 +845,31 @@ export interface AdminProviderHealth {
   timeoutRate?: number | string | null;
   averageLatencyMs?: number | null;
   checkedAt?: string | null;
+}
+
+export interface AdminLogisticsOperationsOverview {
+  providers: Array<{
+    id: string;
+    name: string;
+    status: string;
+    adapterKey: string | null;
+    metadata: Record<string, unknown>;
+    integrationStatus: 'NOT_CONFIGURED' | 'NOT_CONNECTED';
+    enabledConfigurations: number;
+    quotationCount: number;
+    fulfillmentCount: number;
+    succeededEvents: number;
+    failedEvents: number;
+  }>;
+  recentEvents: Array<{
+    id: string;
+    providerId: string;
+    providerName: string;
+    eventType: string;
+    outcome: string;
+    errorCode: string | null;
+    occurredAt: string;
+  }>;
 }
 type ApiEnvelope<T> = {
   success: boolean;
@@ -865,6 +1007,227 @@ async function authenticatedBlobFetch(path: string): Promise<Blob> {
   }
 }
 
+function isApiRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isCurrencyCode(value: unknown): value is CurrencyCode {
+  return value === 'NGN' || value === 'USD';
+}
+
+function normalizeMarketplaceCart(response: unknown): MarketplaceCart {
+  if (!isApiRecord(response) || !Array.isArray(response.items)) {
+    throw new ApiError(
+      502,
+      'The marketplace returned an invalid cart response. Refresh the cart and try again.',
+    );
+  }
+
+  const items = response.items.map((value): MarketplaceCartItem => {
+    if (
+      !isApiRecord(value) ||
+      typeof value.id !== 'string' ||
+      typeof value.productId !== 'string' ||
+      typeof value.productName !== 'string' ||
+      !Number.isSafeInteger(value.quantity) ||
+      Number(value.quantity) < 1
+    ) {
+      throw new ApiError(
+        502,
+        'The marketplace returned incomplete cart items. Refresh the cart and try again.',
+      );
+    }
+
+    const variantAttributes = Array.isArray(value.variantAttributes)
+      ? value.variantAttributes.flatMap((attribute) => {
+          if (
+            !isApiRecord(attribute) ||
+            typeof attribute.attributeId !== 'string' ||
+            typeof attribute.attributeCode !== 'string' ||
+            typeof attribute.attributeName !== 'string' ||
+            typeof attribute.valueId !== 'string' ||
+            typeof attribute.valueCode !== 'string' ||
+            typeof attribute.value !== 'string'
+          ) {
+            return [];
+          }
+          return [{
+            attributeId: attribute.attributeId,
+            attributeCode: attribute.attributeCode,
+            attributeName: attribute.attributeName,
+            valueId: attribute.valueId,
+            valueCode: attribute.valueCode,
+            value: attribute.value,
+          }];
+        })
+      : [];
+    const productAttributeSelections = Array.isArray(value.productAttributeSelections)
+      ? value.productAttributeSelections.flatMap((selection) => {
+          if (
+            !isApiRecord(selection) ||
+            typeof selection.attributeId !== 'string' ||
+            typeof selection.attributeCode !== 'string' ||
+            typeof selection.attributeName !== 'string' ||
+            !Array.isArray(selection.values)
+          ) {
+            return [];
+          }
+
+          const values = selection.values.flatMap((selectedValue) => {
+            if (
+              !isApiRecord(selectedValue) ||
+              typeof selectedValue.valueId !== 'string' ||
+              typeof selectedValue.valueCode !== 'string' ||
+              typeof selectedValue.value !== 'string'
+            ) {
+              return [];
+            }
+
+            return [{
+              valueId: selectedValue.valueId,
+              valueCode: selectedValue.valueCode,
+              value: selectedValue.value,
+            }];
+          });
+
+          return [{
+            attributeId: selection.attributeId,
+            attributeCode: selection.attributeCode,
+            attributeName: selection.attributeName,
+            values,
+          }];
+        })
+      : [];
+
+    const unitPriceMinor = isNonNegativeSafeInteger(value.unitPriceMinor)
+      ? value.unitPriceMinor
+      : null;
+    const currency = isCurrencyCode(value.currency) ? value.currency : null;
+    const priceIsValid = unitPriceMinor !== null && currency !== null;
+    const isAvailable =
+      typeof value.isAvailable === 'boolean'
+        ? value.isAvailable
+        : priceIsValid;
+
+    return {
+      id: value.id,
+      productId: value.productId,
+      productName: value.productName,
+      sellerName:
+        typeof value.sellerName === 'string'
+          ? value.sellerName
+          : 'Marketplace seller',
+      variantId: typeof value.variantId === 'string' ? value.variantId : null,
+      sku: typeof value.sku === 'string' ? value.sku : null,
+      variantAttributes,
+      productAttributeSelections,
+      quantity: Number(value.quantity),
+      availableQuantity:
+        value.availableQuantity === null ||
+        value.availableQuantity === undefined
+          ? null
+          : isNonNegativeSafeInteger(value.availableQuantity)
+            ? value.availableQuantity
+            : null,
+      unitPriceMinor: priceIsValid ? unitPriceMinor : null,
+      lineTotalMinor: isNonNegativeSafeInteger(value.lineTotalMinor)
+        ? value.lineTotalMinor
+        : null,
+      currency: priceIsValid ? currency : null,
+      imageUrl: typeof value.imageUrl === 'string' ? value.imageUrl : null,
+      isAvailable,
+      unavailableReason:
+        typeof value.unavailableReason === 'string'
+          ? value.unavailableReason
+          : isAvailable
+            ? null
+            : 'Current product availability could not be confirmed.',
+    };
+  });
+
+  let totals: MarketplaceCart['totals'] = [];
+  if (response.totals !== undefined && response.totals !== null) {
+    if (!Array.isArray(response.totals)) {
+      throw new ApiError(
+        502,
+        'The marketplace returned invalid cart totals. Refresh the cart and try again.',
+      );
+    }
+    totals = response.totals.map((value) => {
+      if (
+        !isApiRecord(value) ||
+        !isCurrencyCode(value.currency) ||
+        !isNonNegativeSafeInteger(value.subtotalMinor) ||
+        !isNonNegativeSafeInteger(value.totalMinor)
+      ) {
+        throw new ApiError(
+          502,
+          'The marketplace returned invalid cart totals. Refresh the cart and try again.',
+        );
+      }
+      return {
+        currency: value.currency,
+        subtotalMinor: value.subtotalMinor,
+        totalMinor: value.totalMinor,
+      };
+    });
+  }
+
+  let pendingOrder: MarketplaceCart['pendingOrder'] = null;
+  if (response.pendingOrder !== undefined && response.pendingOrder !== null) {
+    const value = response.pendingOrder;
+    if (
+      !isApiRecord(value) ||
+      typeof value.id !== 'string' ||
+      typeof value.orderNumber !== 'string' ||
+      typeof value.status !== 'string' ||
+      !isCurrencyCode(value.currency) ||
+      !isNonNegativeSafeInteger(value.deliveryFeeMinor) ||
+      !isNonNegativeSafeInteger(value.totalMinor) ||
+      (value.paymentStatus !== null &&
+        typeof value.paymentStatus !== 'string')
+    ) {
+      throw new ApiError(
+        502,
+        'The marketplace returned an invalid pending order. Refresh the cart and try again.',
+      );
+    }
+    pendingOrder = {
+      id: value.id,
+      orderNumber: value.orderNumber,
+      status: value.status,
+      currency: value.currency,
+      deliveryFeeMinor: value.deliveryFeeMinor,
+      totalMinor: value.totalMinor,
+      paymentStatus: value.paymentStatus,
+    };
+  }
+
+  return {
+    id: typeof response.id === 'string' ? response.id : null,
+    pendingOrderId:
+      typeof response.pendingOrderId === 'string'
+        ? response.pendingOrderId
+        : null,
+    pendingOrder,
+    items,
+    totals,
+  };
+}
+
+async function fetchMarketplaceCart(
+  path: string,
+  init?: RequestInit,
+): Promise<MarketplaceCart> {
+  return normalizeMarketplaceCart(
+    await authenticatedFetch<unknown>(path, init),
+  );
+}
+
 export const api = {
   login: (payload: { identifier: string; password: string }) =>
     fetchJson<AuthSessionResponse>('/auth/login', {
@@ -971,6 +1334,29 @@ passwordResetConfirm: (token: string, password: string) =>
 
   getAdminProviders: () =>
     authenticatedFetch<AdminProviderRecord[]>("/admin/providers"),
+  updateAdminProvider: (
+    providerId: string,
+    payload: {
+      name?: string;
+      status?: string;
+      baseUrl?: string | null;
+      capabilities?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
+    },
+  ) =>
+    authenticatedFetch<AdminProviderRecord>(
+      `/admin/providers/${encodeURIComponent(providerId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  testAdminLogisticsProviderConnection: (providerId: string) =>
+    authenticatedFetch<{ status: 'CONNECTED' | 'NOT_CONNECTED' | 'NOT_CONFIGURED' }>(
+      `/admin/providers/${encodeURIComponent(providerId)}/test-connection`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  getAdminLogisticsOperationsOverview: () =>
+    authenticatedFetch<AdminLogisticsOperationsOverview>(
+      '/admin/providers/logistics/overview',
+    ),
 
   createAdminProvider: (payload: {
     name: string;
@@ -1259,7 +1645,13 @@ passwordResetConfirm: (token: string, password: string) =>
     ),
   replaceSellerProductAttributes: (
     productId: string,
-    attributes: Array<{ attributeId: string; valueIds?: string[]; value?: string }>,
+    attributes: Array<{
+      attributeId: string;
+      valueIds?: string[];
+      value?: string;
+      customerSelectable?: boolean;
+      customerSelectionRequired?: boolean;
+    }>,
   ) =>
     authenticatedFetch<SellerProductAttributeAssignment[]>(
       `/sellers/products/${encodeURIComponent(productId)}/attributes`,
@@ -1300,7 +1692,7 @@ passwordResetConfirm: (token: string, password: string) =>
       { method: 'PATCH', body: JSON.stringify(payload) },
     ),
   deleteSellerProductVariant: (productId: string, variantId: string) =>
-    authenticatedFetch<{ deleted: boolean }>(
+    authenticatedFetch<{ disabled: boolean }>(
       `/sellers/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`,
       { method: 'DELETE' },
     ),
@@ -1359,6 +1751,46 @@ passwordResetConfirm: (token: string, password: string) =>
     authenticatedFetch<MarketplaceCustomerAddress[]>(
       '/marketplace/customer-addresses',
     ),
+  createMarketplaceCustomerAddress: (input: {
+    label?: string;
+    recipientName: string;
+    recipientPhone: string;
+    addressLine1: string;
+    addressLine2?: string;
+    city: string;
+    stateProvince?: string;
+    postalCode?: string;
+    countryCode: string;
+    isDefault?: boolean;
+  }) =>
+    authenticatedFetch<MarketplaceCustomerAddress>(
+      '/marketplace/customer-addresses',
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+  updateMarketplaceCustomerAddress: (
+    addressId: string,
+    input: Partial<{
+      label: string;
+      recipientName: string;
+      recipientPhone: string;
+      addressLine1: string;
+      addressLine2: string;
+      city: string;
+      stateProvince: string;
+      postalCode: string;
+      countryCode: string;
+      isDefault: boolean;
+    }>,
+  ) =>
+    authenticatedFetch<MarketplaceCustomerAddress>(
+      `/marketplace/customer-addresses/${encodeURIComponent(addressId)}`,
+      { method: 'PATCH', body: JSON.stringify(input) },
+    ),
+  disableMarketplaceCustomerAddress: (addressId: string) =>
+    authenticatedFetch<{ disabled: boolean; address: MarketplaceCustomerAddress }>(
+      `/marketplace/customer-addresses/${encodeURIComponent(addressId)}`,
+      { method: 'DELETE' },
+    ),
   getMarketplaceSellerLocations: () =>
     authenticatedFetch<MarketplaceSellerLocation[]>('/sellers/locations'),
   checkFulfillmentServiceability: (orderId: string) =>
@@ -1366,11 +1798,7 @@ passwordResetConfirm: (token: string, password: string) =>
       '/marketplace/fulfillment/serviceability',
       { method: 'POST', body: JSON.stringify({ orderId }) },
     ),
-  createSellerFulfillment: (input: {
-    orderId: string;
-    customerAddressId: string;
-    sellerLocationId: string;
-  }) =>
+  createSellerFulfillment: (input: { orderId: string }) =>
     authenticatedFetch<SellerFulfillment>('/marketplace/fulfillment', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -1393,8 +1821,14 @@ passwordResetConfirm: (token: string, password: string) =>
     authenticatedFetch<LogisticsTrackingEvent[]>(
       `/marketplace/fulfillment/${encodeURIComponent(orderId)}/tracking`,
     ),
-  marketplaceProducts: () =>
-    fetchJson<MarketplaceProduct[]>('/marketplace/products'),
+  marketplaceProducts: (params?: { categoryId?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.categoryId) query.set('categoryId', params.categoryId);
+    const search = query.toString();
+    return fetchJson<MarketplaceProduct[]>(
+      `/marketplace/products${search ? `?${search}` : ''}`,
+    );
+  },
   marketplaceCategories: () =>
     fetchJson<MarketplaceProductCategory[]>('/marketplace/categories'),
   marketplaceCategoryAttributes: (categoryId: string) =>
@@ -1545,20 +1979,41 @@ passwordResetConfirm: (token: string, password: string) =>
       { method: 'POST', body: JSON.stringify({}) },
     ),
   marketplaceCart: () =>
-    authenticatedFetch<MarketplaceCart>('/marketplace/cart'),
+    fetchMarketplaceCart('/marketplace/cart'),
 
-  checkoutMarketplaceCart: (input: { customerAddressId: string }) =>
+  checkoutMarketplaceCart: (input: {
+    customerAddressId: string;
+    quotationSelections: Array<{ sellerId: string; quotationId: string }>;
+  }) =>
     authenticatedFetch<MarketplaceCheckoutOrder>(
       '/marketplace/cart/checkout',
       { method: 'POST', body: JSON.stringify(input) },
+    ),
+  getMarketplaceDeliveryQuotations: (customerAddressId: string) =>
+    authenticatedFetch<MarketplaceDeliveryQuotationResponse>(
+      '/marketplace/cart/delivery-quotations',
+      {
+        method: 'POST',
+        body: JSON.stringify({ customerAddressId }),
+      },
     ),
 
   getMarketplaceCustomerOrders: () =>
     authenticatedFetch<MarketplaceCustomerOrder[]>('/marketplace/cart/orders'),
 
+  getMarketplaceCustomerOrderDetails: (orderId: string) =>
+    authenticatedFetch<MarketplaceCustomerOrderDetail>(
+      `/marketplace/cart/orders/${encodeURIComponent(orderId)}`,
+    ),
+
   getMarketplaceOrderPaymentStatus: (orderId: string) =>
     authenticatedFetch<MarketplaceOrderPaymentStatus>(
       `/payments/marketplace-orders/${encodeURIComponent(orderId)}/status`,
+    ),
+
+  verifyMarketplaceOrderPayment: (orderId: string) =>
+    authenticatedFetch<MarketplaceOrderPaymentStatus>(
+      `/payments/marketplace-orders/${encodeURIComponent(orderId)}/verify`,
     ),
 
   createMarketplacePaymentIntent: (orderId: string) =>
@@ -1571,14 +2026,18 @@ passwordResetConfirm: (token: string, password: string) =>
     productId: string;
     variantId?: string;
     quantity: number;
+    productAttributeSelections?: Array<{
+      attributeId: string;
+      valueIds: string[];
+    }>;
   }) =>
-    authenticatedFetch<MarketplaceCart>('/marketplace/cart/items', {
+    fetchMarketplaceCart('/marketplace/cart/items', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   updateMarketplaceCartItem: (itemId: string, quantity: number) =>
-    authenticatedFetch<MarketplaceCart>(
+    fetchMarketplaceCart(
       `/marketplace/cart/items/${encodeURIComponent(itemId)}`,
       {
         method: 'PATCH',

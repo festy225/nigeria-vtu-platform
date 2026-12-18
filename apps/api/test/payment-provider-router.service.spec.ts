@@ -48,6 +48,7 @@ describe('PaymentProviderRouterService', () => {
       status: overrides.status ?? 'ACTIVE',
       baseUrl: null,
       capabilities: { payment: true },
+      metadata: {},
       createdAt: new Date(),
       updatedAt: new Date(),
     },

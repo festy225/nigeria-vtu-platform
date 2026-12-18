@@ -33,8 +33,6 @@ export class MarketplaceFulfillmentController {
     return this.fulfillment.createSellerFulfillment(
       dto.orderId,
       user.id,
-      dto.customerAddressId,
-      dto.sellerLocationId,
     );
   }
 
