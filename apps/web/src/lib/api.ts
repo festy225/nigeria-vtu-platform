@@ -373,6 +373,17 @@ export interface LogisticsTrackingEvent {
   occurredAt: string;
 }
 
+export interface ProductAttributeSelectionSnapshot {
+  attributeId: string;
+  attributeCode: string;
+  attributeName: string;
+  values: Array<{
+    valueId: string;
+    valueCode: string;
+    value: string;
+  }>;
+}
+
 export interface SellerOrderItem {
   id: string;
   productId: string;
@@ -382,6 +393,7 @@ export interface SellerOrderItem {
   sellerName: string;
   sku: string | null;
   variantDescription: unknown;
+  productAttributeSelections: ProductAttributeSelectionSnapshot[];
   quantity: number;
   unitPriceMinor: number;
   lineTotalMinor: number;
@@ -693,6 +705,7 @@ export interface MarketplaceCustomerOrderItem {
     attributeName: string;
     value: string;
   }>;
+  productAttributeSelections: ProductAttributeSelectionSnapshot[];
   quantity: number;
   unitPriceMinor: number;
   lineTotalMinor: number;

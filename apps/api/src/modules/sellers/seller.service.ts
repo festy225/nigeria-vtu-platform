@@ -2056,6 +2056,16 @@ export class SellerService {
       seller_name_snapshot: string;
       sku_snapshot: string | null;
       variant_description_snapshot: unknown;
+      product_attribute_selections_snapshot: Array<{
+        attributeId: string;
+        attributeCode: string;
+        attributeName: string;
+        values: Array<{
+          valueId: string;
+          valueCode: string;
+          value: string;
+        }>;
+      }> | null;
     }>(
       `SELECT
          id,
@@ -2069,7 +2079,8 @@ export class SellerService {
          product_description_snapshot,
          seller_name_snapshot,
          sku_snapshot,
-         variant_description_snapshot
+         variant_description_snapshot,
+         product_attribute_selections_snapshot
        FROM marketplace_order_items
        WHERE order_id = $1
          AND seller_id = $2
@@ -2102,6 +2113,8 @@ export class SellerService {
         sellerName: item.seller_name_snapshot,
         sku: item.sku_snapshot,
         variantDescription: item.variant_description_snapshot,
+        productAttributeSelections:
+          item.product_attribute_selections_snapshot ?? [],
         quantity: item.quantity,
         unitPriceMinor: this.toSafeMinor(item.unit_price_minor),
         lineTotalMinor: this.toSafeMinor(item.line_total_minor),

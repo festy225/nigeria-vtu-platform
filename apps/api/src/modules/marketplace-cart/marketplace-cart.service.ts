@@ -67,7 +67,7 @@ interface CartItemProductAttributeSelectionRow {
   value: string;
 }
 
-interface CartItemProductAttributeSelection {
+export interface CartItemProductAttributeSelection {
   attributeId: string;
   attributeCode: string;
   attributeName: string;
@@ -756,6 +756,7 @@ export class MarketplaceCartService {
         product_name_snapshot: string;
         seller_name_snapshot: string;
         variant_description_snapshot: CartVariantAttributeRow[];
+        product_attribute_selections_snapshot: CartItemProductAttributeSelection[];
         quantity: number;
         unit_price_minor: string | number;
         line_total_minor: string | number;
@@ -767,6 +768,7 @@ export class MarketplaceCartService {
                 item.product_name_snapshot,
                 item.seller_name_snapshot,
                 item.variant_description_snapshot,
+                item.product_attribute_selections_snapshot,
                 item.quantity,
                 item.unit_price_minor,
                 item.line_total_minor,
@@ -1486,6 +1488,7 @@ export class MarketplaceCartService {
         seller_name_snapshot: string;
         product_description_snapshot: string;
         variant_description_snapshot: CartVariantAttributeRow[];
+        product_attribute_selections_snapshot: CartItemProductAttributeSelection[];
         sku_snapshot: string | null;
         quantity: number;
         unit_price_minor: string | number;
@@ -1499,6 +1502,7 @@ export class MarketplaceCartService {
            item.seller_name_snapshot,
            item.product_description_snapshot,
            item.variant_description_snapshot,
+           item.product_attribute_selections_snapshot,
            item.sku_snapshot,
            item.quantity,
            item.unit_price_minor,
@@ -1734,6 +1738,7 @@ export class MarketplaceCartService {
     product_name_snapshot: string;
     seller_name_snapshot: string;
     variant_description_snapshot: CartVariantAttributeRow[] | null;
+    product_attribute_selections_snapshot: CartItemProductAttributeSelection[] | null;
     quantity: number;
     unit_price_minor: string | number;
     line_total_minor: string | number;
@@ -1750,6 +1755,7 @@ export class MarketplaceCartService {
           value: attribute.value,
         }),
       ),
+      productAttributeSelections: item.product_attribute_selections_snapshot ?? [],
       quantity: item.quantity,
       unitPriceMinor: this.toSafeMinor(BigInt(item.unit_price_minor)),
       lineTotalMinor: this.toSafeMinor(BigInt(item.line_total_minor)),

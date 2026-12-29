@@ -168,6 +168,13 @@ function OrderItems({
                   .join(' · ')}
               </p>
             )}
+            {item.productAttributeSelections.length > 0 && (
+              <p className="mt-1 text-xs text-slate-500">
+                Selected options: {item.productAttributeSelections
+                  .map((attribute) => `${attribute.attributeName}: ${attribute.values.map((value) => value.value).join(', ')}`)
+                  .join(' · ')}
+              </p>
+            )}
             <p className="mt-1 text-xs text-slate-600">
               Qty {item.quantity} · {formatMoney(item.unitPriceMinor, item.currency)} each
             </p>

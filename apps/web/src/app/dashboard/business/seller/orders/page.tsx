@@ -616,6 +616,13 @@ share of each order.
                               : JSON.stringify(item.variantDescription)}
                           </p>
                         )}
+                        {item.productAttributeSelections.length > 0 && (
+                          <p className="mt-1 text-sm text-slate-500">
+                            Customer selections: {item.productAttributeSelections
+                              .map((attribute) => `${attribute.attributeName}: ${attribute.values.map((value) => value.value).join(', ')}`)
+                              .join(' · ')}
+                          </p>
+                        )}
                         {item.sku && (
                           <p className="mt-1 text-xs text-slate-400">
                             SKU: {item.sku}
