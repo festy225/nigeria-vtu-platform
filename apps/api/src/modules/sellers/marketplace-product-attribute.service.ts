@@ -300,7 +300,7 @@ export class MarketplaceProductAttributeService {
           ['SELECT', 'MULTI_SELECT'].includes(attribute.attribute_type);
 
         const customerSelectable =
-          supportsCustomerSelection && (selection?.customerSelectable ?? true);
+          supportsCustomerSelection && (selection?.customerSelectable ?? false);
 
         const customerSelectionRequired =
           customerSelectable && (selection?.customerSelectionRequired ?? false);

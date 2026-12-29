@@ -39,6 +39,38 @@ export class MarketplaceCartController {
     return this.carts.getCustomerOrderDetails(user.id, orderId);
   }
 
+  @Post('orders/:orderId/fulfillments/:fulfillmentId/confirm-receipt')
+  confirmFulfillmentReceipt(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+    @Param('fulfillmentId', new ParseUUIDPipe()) fulfillmentId: string,
+  ) {
+    return this.carts.confirmCustomerFulfillmentReceipt(
+      user.id,
+      orderId,
+      fulfillmentId,
+    );
+  }
+
+  @Post('orders/:orderId/fulfillments/:fulfillmentId/cases')
+  createFulfillmentCase(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+    @Param('fulfillmentId', new ParseUUIDPipe()) fulfillmentId: string,
+    @Body()
+    dto: {
+      reason: string;
+      description: string;
+      returnRequested: boolean;
+    },
+  ) {
+    return this.carts.createCustomerFulfillmentCase(
+      user.id,
+      orderId,
+      fulfillmentId,
+      dto,
+    );
+  }
   @Get()
   getCart(@CurrentUser() user: AuthenticatedUser) {
     return this.carts.getCart(user.id);

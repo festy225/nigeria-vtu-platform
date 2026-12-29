@@ -422,6 +422,14 @@ export function MarketplaceCustomerOrderDetails({
   const [order, setOrder] = useState<MarketplaceCustomerOrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [caseReason, setCaseReason] = useState<
+    'NOT_AS_DESCRIBED' | 'DAMAGED' | 'MISSING_ITEMS' | 'WRONG_ITEM' | 'OTHER'
+  >('NOT_AS_DESCRIBED');
+  const [caseDescription, setCaseDescription] = useState('');
+  const [returnRequested, setReturnRequested] = useState(false);
 
   const loadOrder = useCallback(async () => {
     setLoading(true);
@@ -444,6 +452,62 @@ export function MarketplaceCustomerOrderDetails({
     }
     void loadOrder();
   }, [authLoading, isAuthenticated, loadOrder]);
+
+  const confirmReceipt = async (fulfillmentId: string) => {
+    const busyKey = `receipt:${fulfillmentId}`;
+    setActionBusy(busyKey);
+    setActionMessage(null);
+    setActionError(null);
+
+    try {
+      await api.confirmMarketplaceCustomerFulfillmentReceipt(
+        orderId,
+        fulfillmentId,
+      );
+      setOrder(await api.getMarketplaceCustomerOrderDetails(orderId));
+      setActionMessage('Receipt confirmed successfully.');
+    } catch (caught) {
+      setActionError(
+        caught instanceof ApiError ? caught.message : 'Unable to confirm receipt.',
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const submitFulfillmentCase = async (fulfillmentId: string) => {
+    if (!caseDescription.trim()) {
+      setActionError('Please describe the issue before submitting.');
+      return;
+    }
+
+    const busyKey = `case:${fulfillmentId}`;
+    setActionBusy(busyKey);
+    setActionMessage(null);
+    setActionError(null);
+
+    try {
+      await api.createMarketplaceCustomerFulfillmentCase(
+        orderId,
+        fulfillmentId,
+        {
+          reason: caseReason,
+          description: caseDescription.trim(),
+          returnRequested,
+        },
+      );
+      setOrder(await api.getMarketplaceCustomerOrderDetails(orderId));
+      setCaseDescription('');
+      setReturnRequested(false);
+      setActionMessage('Your complaint has been submitted for review.');
+    } catch (caught) {
+      setActionError(
+        caught instanceof ApiError ? caught.message : 'Unable to submit your complaint.',
+      );
+    } finally {
+      setActionBusy(null);
+    }
+  };
 
   return (
     <section className="mx-auto max-w-5xl">
@@ -642,6 +706,179 @@ export function MarketplaceCustomerOrderDetails({
               </section>
             </aside>
           </div>
+
+          {order.fulfillments.length > 0 && (
+            <section className={`${panelClass} mt-5`} aria-labelledby="customer-fulfillment-actions">
+              <h2 id="customer-fulfillment-actions" className="text-lg font-bold text-[#08205B]">
+                Delivery confirmation and complaints
+              </h2>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                Confirm receipt after checking your delivery. If there is a problem,
+                submit a complaint within the inspection period.
+              </p>
+
+              {actionMessage && (
+                <p role="status" className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">
+                  {actionMessage}
+                </p>
+              )}
+              {actionError && (
+                <p role="alert" className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
+                  {actionError}
+                </p>
+              )}
+
+              <div className="mt-5 space-y-5">
+                {order.fulfillments.map((fulfillment, index) => {
+                  const delivered = Boolean(fulfillment.deliveredAt);
+                  const deadlinePassed =
+                    !fulfillment.complaintDeadlineAt ||
+                    new Date(fulfillment.complaintDeadlineAt).getTime() < Date.now();
+                  const existingCase = fulfillment.customerCase;
+                  const openCase = existingCase &&
+                    ['SUBMITTED', 'UNDER_REVIEW', 'RETURN_AUTHORIZED'].includes(existingCase.status);
+
+                  return (
+                    <div key={fulfillment.id} className="border-t border-[#E8EEF6] pt-4 first:border-0 first:pt-0">
+                      <h3 className="font-semibold text-[#08205B]">
+                        Seller shipment {index + 1}
+                      </h3>
+
+                      <div className="mt-2 space-y-1 text-sm text-slate-600">
+                        <p>
+                          Delivery recorded:{' '}
+                          {fulfillment.deliveredAt
+                            ? formatDate(fulfillment.deliveredAt)
+                            : 'Not yet delivered'}
+                        </p>
+                        <p>
+                          Inspection deadline:{' '}
+                          {fulfillment.complaintDeadlineAt
+                            ? formatDate(fulfillment.complaintDeadlineAt)
+                            : 'Not available'}
+                        </p>
+                        <p>
+                          Receipt confirmation:{' '}
+                          {fulfillment.receiptConfirmedAt
+                            ? `Confirmed ${formatDate(fulfillment.receiptConfirmedAt)}`
+                            : 'Not confirmed'}
+                        </p>
+                      </div>
+
+                      {delivered && !fulfillment.receiptConfirmedAt && (
+                        <button
+                          type="button"
+                          onClick={() => void confirmReceipt(fulfillment.id)}
+                          disabled={actionBusy !== null}
+                          className={`${buttonClass} mt-3`}
+                        >
+                          {actionBusy === `receipt:${fulfillment.id}`
+                            ? 'Confirming...'
+                            : 'Confirm receipt'}
+                        </button>
+                      )}
+
+                      {existingCase && (
+                        <div className="mt-3 rounded-lg border border-[#D5DEEA] bg-[#F8FAFC] p-3">
+                          <p className="text-sm font-semibold text-[#08205B]">
+                            Complaint status: {readableStatus(existingCase.status)}
+                          </p>
+                          <p className="mt-1 text-sm text-slate-600">
+                            Reason: {readableStatus(existingCase.reason)}
+                          </p>
+                          {existingCase.returnRequested && (
+                            <p className="mt-1 text-sm text-slate-600">
+                              Return requested: Yes
+                            </p>
+                          )}
+                          {existingCase.returnAuthorizedAt && (
+                            <p className="mt-1 text-sm text-slate-600">
+                              Return authorized: {formatDate(existingCase.returnAuthorizedAt)}
+                            </p>
+                          )}
+                          {existingCase.returnDispatchDeadlineAt && (
+                            <p className="mt-1 text-sm font-semibold text-[#08205B]">
+                              Return dispatch deadline: {formatDate(existingCase.returnDispatchDeadlineAt)}
+                            </p>
+                          )}
+                          <p className="mt-2 text-xs text-slate-500">
+                            Complaint submitted {formatDate(existingCase.submittedAt)}.
+                            CHIMZO must review the case before a return is authorized.
+                          </p>
+                        </div>
+                      )}
+
+                      {delivered && !deadlinePassed && !openCase && (
+                        <div className="mt-4 rounded-xl border border-[#E8EEF6] p-4">
+                          <h4 className="font-semibold text-[#08205B]">
+                            Report a problem with this shipment
+                          </h4>
+
+                          <label className="mt-3 block text-sm font-semibold text-[#334155]">
+                            Reason
+                            <select
+                              value={caseReason}
+                              onChange={(event) => setCaseReason(event.target.value as typeof caseReason)}
+                              disabled={actionBusy !== null}
+                              className="mt-1 min-h-10 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 text-sm"
+                            >
+                              <option value="NOT_AS_DESCRIBED">Item not as described</option>
+                              <option value="DAMAGED">Item damaged</option>
+                              <option value="MISSING_ITEMS">Missing items</option>
+                              <option value="WRONG_ITEM">Wrong item received</option>
+                              <option value="OTHER">Other</option>
+                            </select>
+                          </label>
+
+                          <label className="mt-3 block text-sm font-semibold text-[#334155]">
+                            Describe the problem
+                            <textarea
+                              value={caseDescription}
+                              onChange={(event) => setCaseDescription(event.target.value)}
+                              maxLength={2000}
+                              rows={4}
+                              disabled={actionBusy !== null}
+                              placeholder="Explain what happened with this delivery..."
+                              className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
+                            />
+                          </label>
+
+                          <label className="mt-3 flex items-start gap-2 text-sm text-[#334155]">
+                            <input
+                              type="checkbox"
+                              checked={returnRequested}
+                              onChange={(event) => setReturnRequested(event.target.checked)}
+                              disabled={actionBusy !== null}
+                              className="mt-1"
+                            />
+                            I am requesting a return of the item.
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() => void submitFulfillmentCase(fulfillment.id)}
+                            disabled={actionBusy !== null || !caseDescription.trim()}
+                            className={`${buttonClass} mt-4`}
+                          >
+                            {actionBusy === `case:${fulfillment.id}`
+                              ? 'Submitting...'
+                              : 'Submit complaint'}
+                          </button>
+                        </div>
+                      )}
+
+                      {delivered && deadlinePassed && !existingCase && (
+                        <p className="mt-3 text-sm text-slate-500">
+                          The complaint inspection period has ended. Contact CHIMZO support
+                          if you need further assistance.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           <div className="mt-6 flex flex-wrap gap-3">
             <Link href={ordersPath} className={buttonClass}>Back to My Orders</Link>

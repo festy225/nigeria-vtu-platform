@@ -216,7 +216,7 @@ describe('MarketplaceProductAttributeService', () => {
       product.category_id,
       'attribute-color',
       null,
-      true,
+      false,
       false,
     ]);
     expect(client.query.mock.calls[12]?.[1]).toEqual([
@@ -224,7 +224,7 @@ describe('MarketplaceProductAttributeService', () => {
       product.category_id,
       'attribute-size',
       null,
-      true,
+      false,
       false,
     ]);
     expect(audit.record).toHaveBeenCalledWith(

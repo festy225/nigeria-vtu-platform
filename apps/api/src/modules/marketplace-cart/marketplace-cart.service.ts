@@ -165,6 +165,107 @@ export class MarketplaceCartService {
     private readonly quotations: LogisticsQuotationLifecycleService,
   ) {}
 
+  async getMarketplaceOrderPolicy() {
+    return this.database.withTransaction(async (client) => {
+      const result = await client.query<{
+        complaint_window_hours: number;
+        return_dispatch_working_days: number;
+        updated_at: Date;
+      }>(
+        `SELECT complaint_window_hours,
+                return_dispatch_working_days,
+                updated_at
+         FROM marketplace_order_policy_settings
+         WHERE id = true`,
+      );
+
+      const policy = result.rows[0];
+      if (!policy) {
+        throw new Error('Marketplace order policy settings are not initialized');
+      }
+
+      return {
+        complaintWindowHours: policy.complaint_window_hours,
+        returnDispatchWorkingDays: policy.return_dispatch_working_days,
+        updatedAt: new Date(policy.updated_at).toISOString(),
+      };
+    });
+  }
+
+  async updateMarketplaceOrderPolicy(
+    userId: string,
+    input: {
+      complaintWindowHours?: number;
+      returnDispatchWorkingDays?: number;
+    },
+  ) {
+    const hasComplaintWindow =
+      input.complaintWindowHours !== undefined;
+    const hasReturnWindow =
+      input.returnDispatchWorkingDays !== undefined;
+
+    if (!hasComplaintWindow && !hasReturnWindow) {
+      throw new BadRequestException('At least one policy setting is required');
+    }
+
+    if (
+      hasComplaintWindow &&
+      (!Number.isInteger(input.complaintWindowHours) ||
+        input.complaintWindowHours! < 1 ||
+        input.complaintWindowHours! > 720)
+    ) {
+      throw new BadRequestException(
+        'Complaint window must be between 1 and 720 hours',
+      );
+    }
+
+    if (
+      hasReturnWindow &&
+      (!Number.isInteger(input.returnDispatchWorkingDays) ||
+        input.returnDispatchWorkingDays! < 1 ||
+        input.returnDispatchWorkingDays! > 60)
+    ) {
+      throw new BadRequestException(
+        'Return dispatch period must be between 1 and 60 working days',
+      );
+    }
+
+    return this.database.withTransaction(async (client) => {
+      const result = await client.query<{
+        complaint_window_hours: number;
+        return_dispatch_working_days: number;
+        updated_at: Date;
+      }>(
+        `UPDATE marketplace_order_policy_settings
+         SET complaint_window_hours =
+               COALESCE($1, complaint_window_hours),
+             return_dispatch_working_days =
+               COALESCE($2, return_dispatch_working_days),
+             updated_by_user_id = $3,
+             updated_at = now()
+         WHERE id = true
+         RETURNING complaint_window_hours,
+                   return_dispatch_working_days,
+                   updated_at`,
+        [
+          hasComplaintWindow ? input.complaintWindowHours : null,
+          hasReturnWindow ? input.returnDispatchWorkingDays : null,
+          userId,
+        ],
+      );
+
+      const policy = result.rows[0];
+      if (!policy) {
+        throw new Error('Marketplace order policy settings are not initialized');
+      }
+
+      return {
+        complaintWindowHours: policy.complaint_window_hours,
+        returnDispatchWorkingDays: policy.return_dispatch_working_days,
+        updatedAt: new Date(policy.updated_at).toISOString(),
+      };
+    });
+  }
   async getCart(userId: string): Promise<MarketplaceCartResponse> {
     return this.database.withTransaction((client) =>
       this.getCartInTransaction(client, userId),
@@ -765,6 +866,564 @@ export class MarketplaceCartService {
     }));
   }
 
+  async confirmCustomerFulfillmentReceipt(
+    userId: string,
+    orderId: string,
+    fulfillmentId: string,
+  ) {
+    return this.database.withTransaction(async (client) => {
+      const orderResult = await client.query<{ id: string }>(
+        `SELECT id
+         FROM marketplace_orders
+         WHERE id = $1 AND customer_id = $2
+         FOR UPDATE`,
+        [orderId, userId],
+      );
+      if (!orderResult.rows[0]) {
+        throw new NotFoundException('Marketplace order not found');
+      }
+
+      const fulfillmentResult = await client.query<{
+        id: string;
+        customer_delivered_at: Date | string | null;
+      }>(
+        `SELECT id, customer_delivered_at
+         FROM marketplace_fulfillments
+         WHERE id = $1 AND order_id = $2
+         FOR UPDATE`,
+        [fulfillmentId, orderId],
+      );
+      const fulfillment = fulfillmentResult.rows[0];
+      if (!fulfillment) {
+        throw new NotFoundException('Order fulfillment not found');
+      }
+      if (!fulfillment.customer_delivered_at) {
+        throw new ConflictException(
+          'Receipt can only be confirmed after delivery has been recorded',
+        );
+      }
+
+      await client.query(
+        `INSERT INTO marketplace_customer_fulfillment_receipts
+           (fulfillment_id, order_id, customer_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (fulfillment_id) DO NOTHING`,
+        [fulfillmentId, orderId, userId],
+      );
+
+      const receiptResult = await client.query<{
+        customer_id: string;
+        confirmed_at: Date | string;
+      }>(
+        `SELECT customer_id, confirmed_at
+         FROM marketplace_customer_fulfillment_receipts
+         WHERE fulfillment_id = $1 AND order_id = $2`,
+        [fulfillmentId, orderId],
+      );
+      const receipt = receiptResult.rows[0];
+      if (!receipt || receipt.customer_id !== userId) {
+        throw new ConflictException(
+          'Receipt confirmation could not be verified',
+        );
+      }
+
+      return {
+        fulfillmentId,
+        confirmedAt: new Date(receipt.confirmed_at).toISOString(),
+      };
+    });
+  }
+
+  async createCustomerFulfillmentCase(
+    userId: string,
+    orderId: string,
+    fulfillmentId: string,
+    input: {
+      reason: string;
+      description: string;
+      returnRequested: boolean;
+    },
+  ) {
+    const allowedReasons = [
+      'NOT_AS_DESCRIBED',
+      'DAMAGED',
+      'MISSING_ITEMS',
+      'WRONG_ITEM',
+      'OTHER',
+    ];
+    const description =
+      typeof input?.description === 'string' ? input.description.trim() : '';
+
+    if (!allowedReasons.includes(input?.reason)) {
+      throw new BadRequestException('Select a valid issue reason');
+    }
+    if (!description || description.length > 2000) {
+      throw new BadRequestException(
+        'Description must contain between 1 and 2000 characters',
+      );
+    }
+    if (typeof input?.returnRequested !== 'boolean') {
+      throw new BadRequestException(
+        'Return requested must be true or false',
+      );
+    }
+
+    return this.database.withTransaction(async (client) => {
+      const orderResult = await client.query<{ id: string }>(
+        `SELECT id
+         FROM marketplace_orders
+         WHERE id = $1 AND customer_id = $2
+         FOR UPDATE`,
+        [orderId, userId],
+      );
+      if (!orderResult.rows[0]) {
+        throw new NotFoundException('Marketplace order not found');
+      }
+
+      const fulfillmentResult = await client.query<{
+        id: string;
+        customer_delivered_at: Date | string | null;
+        customer_complaint_deadline_at: Date | string | null;
+      }>(
+        `SELECT
+           id,
+           customer_delivered_at,
+           customer_complaint_deadline_at
+         FROM marketplace_fulfillments
+         WHERE id = $1 AND order_id = $2
+         FOR UPDATE`,
+        [fulfillmentId, orderId],
+      );
+      const fulfillment = fulfillmentResult.rows[0];
+      if (!fulfillment) {
+        throw new NotFoundException('Order fulfillment not found');
+      }
+      if (
+        !fulfillment.customer_delivered_at ||
+        !fulfillment.customer_complaint_deadline_at
+      ) {
+        throw new ConflictException(
+          'An issue can only be reported after delivery has been recorded',
+        );
+      }
+
+      const deadlineResult = await client.query<{ within_window: boolean }>(
+        `SELECT now() <= $1::timestamptz AS within_window`,
+        [fulfillment.customer_complaint_deadline_at],
+      );
+      if (!deadlineResult.rows[0]?.within_window) {
+        throw new ConflictException(
+          'The complaint period for this delivery has expired',
+        );
+      }
+
+      const caseResult = await client.query<{
+        id: string;
+        reason: string;
+        description: string;
+        return_requested: boolean;
+        status: string;
+        submitted_at: Date | string;
+      }>(
+        `INSERT INTO marketplace_customer_fulfillment_cases (
+           fulfillment_id,
+           order_id,
+           customer_id,
+           reason,
+           description,
+           return_requested
+         )
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (fulfillment_id)
+           WHERE status IN ('SUBMITTED', 'UNDER_REVIEW', 'RETURN_AUTHORIZED')
+         DO NOTHING
+         RETURNING id, reason, description, return_requested, status, submitted_at`,
+        [
+          fulfillmentId,
+          orderId,
+          userId,
+          input.reason,
+          description,
+          input.returnRequested,
+        ],
+      );
+      const createdCase = caseResult.rows[0];
+      if (!createdCase) {
+        throw new ConflictException(
+          'An open issue or return request already exists for this delivery',
+        );
+      }
+
+      await client.query(
+        `INSERT INTO marketplace_customer_fulfillment_case_history (
+           case_id,
+           from_status,
+           to_status,
+           changed_by_user_id,
+           note
+         )
+         VALUES ($1, NULL, 'SUBMITTED', $2, $3)`,
+        [
+          createdCase.id,
+          userId,
+          input.returnRequested ? 'Customer requested a return' : 'Customer reported an issue',
+        ],
+      );
+
+      return {
+        id: createdCase.id,
+        fulfillmentId,
+        reason: createdCase.reason,
+        description: createdCase.description,
+        returnRequested: createdCase.return_requested,
+        status: createdCase.status,
+        submittedAt: new Date(createdCase.submitted_at).toISOString(),
+      };
+    });
+  }
+  async listMarketplaceCustomerFulfillmentCases(status?: string) {
+    const allowedStatuses = [
+      'SUBMITTED',
+      'UNDER_REVIEW',
+      'RETURN_AUTHORIZED',
+      'RESOLVED',
+      'REJECTED',
+      'CLOSED',
+    ];
+
+    if (status && !allowedStatuses.includes(status)) {
+      throw new BadRequestException('Invalid customer case status filter');
+    }
+
+    const result = await this.database.query<{
+      id: string;
+      fulfillment_id: string;
+      order_id: string;
+      order_number: string;
+      customer_id: string;
+      reason: string;
+      description: string;
+      return_requested: boolean;
+      status: string;
+      submitted_at: Date | string;
+      updated_at: Date | string;
+      return_authorized_at: Date | string | null;
+      return_dispatch_deadline_at: Date | string | null;
+    }>(
+      `SELECT
+         customer_case.id,
+         customer_case.fulfillment_id,
+         customer_case.order_id,
+         orders.order_number::text AS order_number,
+         customer_case.customer_id,
+         customer_case.reason,
+         customer_case.description,
+         customer_case.return_requested,
+         customer_case.status,
+         customer_case.submitted_at,
+         customer_case.updated_at,
+         customer_case.return_authorized_at,
+         customer_case.return_dispatch_deadline_at
+       FROM marketplace_customer_fulfillment_cases customer_case
+       INNER JOIN marketplace_orders orders
+         ON orders.id = customer_case.order_id
+       WHERE ($1::varchar IS NULL OR customer_case.status = $1)
+       ORDER BY customer_case.submitted_at DESC
+       LIMIT 200`,
+      [status ?? null],
+    );
+
+    return result.rows.map((item) => ({
+      id: item.id,
+      fulfillmentId: item.fulfillment_id,
+      orderId: item.order_id,
+      orderNumber: item.order_number,
+      customerId: item.customer_id,
+      reason: item.reason,
+      description: item.description,
+      returnRequested: item.return_requested,
+      status: item.status,
+      submittedAt: new Date(item.submitted_at).toISOString(),
+      updatedAt: new Date(item.updated_at).toISOString(),
+      returnAuthorizedAt: item.return_authorized_at
+        ? new Date(item.return_authorized_at).toISOString()
+        : null,
+      returnDispatchDeadlineAt: item.return_dispatch_deadline_at
+        ? new Date(item.return_dispatch_deadline_at).toISOString()
+        : null,
+    }));
+  }
+
+  async getMarketplaceCustomerFulfillmentCase(caseId: string) {
+    const result = await this.database.query<{
+      id: string;
+      fulfillment_id: string;
+      order_id: string;
+      order_number: string;
+      customer_id: string;
+      reason: string;
+      description: string;
+      return_requested: boolean;
+      status: string;
+      submitted_at: Date | string;
+      updated_at: Date | string;
+      return_authorized_at: Date | string | null;
+      return_dispatch_deadline_at: Date | string | null;
+    }>(
+      `SELECT
+         customer_case.id,
+         customer_case.fulfillment_id,
+         customer_case.order_id,
+         orders.order_number::text AS order_number,
+         customer_case.customer_id,
+         customer_case.reason,
+         customer_case.description,
+         customer_case.return_requested,
+         customer_case.status,
+         customer_case.submitted_at,
+         customer_case.updated_at,
+         customer_case.return_authorized_at,
+         customer_case.return_dispatch_deadline_at
+       FROM marketplace_customer_fulfillment_cases customer_case
+       INNER JOIN marketplace_orders orders
+         ON orders.id = customer_case.order_id
+       WHERE customer_case.id = $1`,
+      [caseId],
+    );
+
+    const item = result.rows[0];
+    if (!item) {
+      throw new NotFoundException('Customer order case not found');
+    }
+
+    const historyResult = await this.database.query<{
+      id: string;
+      from_status: string | null;
+      to_status: string;
+      changed_by_user_id: string | null;
+      note: string | null;
+      created_at: Date | string;
+    }>(
+      `SELECT
+         id,
+         from_status,
+         to_status,
+         changed_by_user_id,
+         note,
+         created_at
+       FROM marketplace_customer_fulfillment_case_history
+       WHERE case_id = $1
+       ORDER BY created_at ASC, id ASC`,
+      [caseId],
+    );
+
+    return {
+      id: item.id,
+      fulfillmentId: item.fulfillment_id,
+      orderId: item.order_id,
+      orderNumber: item.order_number,
+      customerId: item.customer_id,
+      reason: item.reason,
+      description: item.description,
+      returnRequested: item.return_requested,
+      status: item.status,
+      submittedAt: new Date(item.submitted_at).toISOString(),
+      updatedAt: new Date(item.updated_at).toISOString(),
+      returnAuthorizedAt: item.return_authorized_at
+        ? new Date(item.return_authorized_at).toISOString()
+        : null,
+      returnDispatchDeadlineAt: item.return_dispatch_deadline_at
+        ? new Date(item.return_dispatch_deadline_at).toISOString()
+        : null,
+      history: historyResult.rows.map((entry) => ({
+        id: entry.id,
+        fromStatus: entry.from_status,
+        toStatus: entry.to_status,
+        changedByUserId: entry.changed_by_user_id,
+        note: entry.note,
+        createdAt: new Date(entry.created_at).toISOString(),
+      })),
+    };
+  }
+
+  async updateMarketplaceCustomerFulfillmentCase(
+    userId: string,
+    caseId: string,
+    input: { status?: string; note?: string },
+  ) {
+    const nextStatus = input?.status;
+    const note = typeof input?.note === 'string' ? input.note.trim() : '';
+
+    const allowedStatuses = [
+      'UNDER_REVIEW',
+      'RETURN_AUTHORIZED',
+      'RESOLVED',
+      'REJECTED',
+      'CLOSED',
+    ];
+
+    if (!allowedStatuses.includes(nextStatus ?? '')) {
+      throw new BadRequestException('Select a valid customer case action');
+    }
+
+    if (note.length > 1000) {
+      throw new BadRequestException('Audit note cannot exceed 1000 characters');
+    }
+
+    if (
+      ['RETURN_AUTHORIZED', 'RESOLVED', 'REJECTED'].includes(nextStatus!) &&
+      !note
+    ) {
+      throw new BadRequestException(
+        'An audit note is required for this case decision',
+      );
+    }
+
+    return this.database.withTransaction(async (client) => {
+      const caseResult = await client.query<{
+        id: string;
+        return_requested: boolean;
+        status: string;
+      }>(
+        `SELECT id, return_requested, status
+         FROM marketplace_customer_fulfillment_cases
+         WHERE id = $1
+         FOR UPDATE`,
+        [caseId],
+      );
+
+      const currentCase = caseResult.rows[0];
+      if (!currentCase) {
+        throw new NotFoundException('Customer order case not found');
+      }
+
+      const transitions: Record<string, string[]> = {
+        SUBMITTED: ['UNDER_REVIEW', 'REJECTED'],
+        UNDER_REVIEW: ['RETURN_AUTHORIZED', 'RESOLVED', 'REJECTED'],
+        RETURN_AUTHORIZED: ['RESOLVED', 'REJECTED', 'CLOSED'],
+      };
+
+      if (!(transitions[currentCase.status] ?? []).includes(nextStatus!)) {
+        throw new ConflictException(
+          `Case cannot move from ${currentCase.status} to ${nextStatus}`,
+        );
+      }
+
+      if (
+        nextStatus === 'RETURN_AUTHORIZED' &&
+        currentCase.return_requested !== true
+      ) {
+        throw new ConflictException(
+          'A return can only be authorized when the customer requested one',
+        );
+      }
+
+      let updatedCase;
+
+      if (nextStatus === 'RETURN_AUTHORIZED') {
+        const updateResult = await client.query<{
+          id: string;
+          status: string;
+          return_authorized_at: Date | string;
+          return_dispatch_deadline_at: Date | string;
+          updated_at: Date | string;
+        }>(
+          `WITH policy AS (
+             SELECT return_dispatch_working_days AS days
+             FROM marketplace_order_policy_settings
+             WHERE id = true
+           ),
+           deadline AS (
+             SELECT
+               (
+                 business_day.day::date::timestamp
+                 + (localtimestamp - date_trunc('day', localtimestamp))
+               ) AS deadline_at
+             FROM policy
+             CROSS JOIN LATERAL (
+               SELECT candidate.day
+               FROM generate_series(
+                 current_date + 1,
+                 current_date + 120,
+                 interval '1 day'
+               ) AS candidate(day)
+               WHERE EXTRACT(ISODOW FROM candidate.day) BETWEEN 1 AND 5
+               ORDER BY candidate.day
+               OFFSET (policy.days - 1)
+               LIMIT 1
+             ) business_day
+           )
+           UPDATE marketplace_customer_fulfillment_cases customer_case
+           SET status = 'RETURN_AUTHORIZED',
+               return_authorized_at = now(),
+               return_dispatch_deadline_at = deadline.deadline_at,
+               updated_at = now()
+           FROM deadline
+           WHERE customer_case.id = $1
+           RETURNING
+             customer_case.id,
+             customer_case.status,
+             customer_case.return_authorized_at,
+             customer_case.return_dispatch_deadline_at,
+             customer_case.updated_at`,
+          [caseId],
+        );
+
+        updatedCase = updateResult.rows[0];
+        if (!updatedCase) {
+          throw new ConflictException(
+            'Could not calculate the configured return dispatch deadline',
+          );
+        }
+      } else {
+        const updateResult = await client.query<{
+          id: string;
+          status: string;
+          updated_at: Date | string;
+        }>(
+          `UPDATE marketplace_customer_fulfillment_cases
+           SET status = $2, updated_at = now()
+           WHERE id = $1
+           RETURNING id, status, updated_at`,
+          [caseId, nextStatus],
+        );
+
+        updatedCase = updateResult.rows[0];
+      }
+
+      await client.query(
+        `INSERT INTO marketplace_customer_fulfillment_case_history (
+           case_id,
+           from_status,
+           to_status,
+           changed_by_user_id,
+           note
+         )
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          caseId,
+          currentCase.status,
+          nextStatus,
+          userId,
+          note || null,
+        ],
+      );
+
+      return {
+        id: updatedCase.id,
+        status: updatedCase.status,
+        updatedAt: new Date(updatedCase.updated_at).toISOString(),
+        returnAuthorizedAt:
+          'return_authorized_at' in updatedCase
+            ? new Date(String(updatedCase.return_authorized_at)).toISOString()
+            : null,
+        returnDispatchDeadlineAt:
+          'return_dispatch_deadline_at' in updatedCase
+            ? new Date(String(updatedCase.return_dispatch_deadline_at)).toISOString()
+            : null,
+      };
+    });
+  }
   async getCustomerOrderDetails(userId: string, orderId: string) {
     const orderResult = await this.database.query<{
       id: string;
@@ -861,6 +1520,17 @@ export class MarketplaceCartService {
       this.database.query<{
         fulfillment_id: string;
         seller_id: string;
+        customer_delivered_at: Date | string | null;
+        customer_complaint_deadline_at: Date | string | null;
+        receipt_confirmed_at: Date | string | null;
+        customer_case_id: string | null;
+        customer_case_reason: string | null;
+        customer_case_description: string | null;
+        customer_case_return_requested: boolean | null;
+        customer_case_status: string | null;
+        customer_case_submitted_at: Date | string | null;
+        customer_case_return_authorized_at: Date | string | null;
+        customer_case_return_dispatch_deadline_at: Date | string | null;
         status: string;
         tracking_reference: string | null;
         provider_name: string | null;
@@ -876,6 +1546,17 @@ export class MarketplaceCartService {
         `SELECT
            fulfillment.id AS fulfillment_id,
            fulfillment.seller_id,
+           fulfillment.customer_delivered_at,
+           fulfillment.customer_complaint_deadline_at,
+           receipt.confirmed_at AS receipt_confirmed_at,
+           customer_case.id AS customer_case_id,
+           customer_case.reason AS customer_case_reason,
+           customer_case.description AS customer_case_description,
+           customer_case.return_requested AS customer_case_return_requested,
+           customer_case.status AS customer_case_status,
+           customer_case.submitted_at AS customer_case_submitted_at,
+           customer_case.return_authorized_at AS customer_case_return_authorized_at,
+           customer_case.return_dispatch_deadline_at AS customer_case_return_dispatch_deadline_at,
            fulfillment.status,
            fulfillment.tracking_reference,
            provider.name AS provider_name,
@@ -888,6 +1569,27 @@ export class MarketplaceCartService {
            event.location,
            event.occurred_at
          FROM marketplace_fulfillments fulfillment
+         JOIN marketplace_orders customer_order
+           ON customer_order.id = fulfillment.order_id
+         LEFT JOIN marketplace_customer_fulfillment_receipts receipt
+           ON receipt.fulfillment_id = fulfillment.id
+          AND receipt.order_id = fulfillment.order_id
+          AND receipt.customer_id = customer_order.customer_id
+         LEFT JOIN LATERAL (
+           SELECT
+             customer_case.id,
+             customer_case.reason,
+             customer_case.description,
+             customer_case.return_requested,
+             customer_case.status,
+             customer_case.submitted_at
+           FROM marketplace_customer_fulfillment_cases customer_case
+           WHERE customer_case.fulfillment_id = fulfillment.id
+             AND customer_case.order_id = fulfillment.order_id
+             AND customer_case.customer_id = customer_order.customer_id
+           ORDER BY customer_case.submitted_at DESC, customer_case.id DESC
+           LIMIT 1
+         ) customer_case ON true
          LEFT JOIN provider_configurations configuration
            ON configuration.id = fulfillment.provider_configuration_id
          LEFT JOIN api_providers provider
@@ -920,8 +1622,22 @@ export class MarketplaceCartService {
     const fulfillments = new Map<
       string,
       {
+        id: string;
         sellerId: string;
         status: string;
+        deliveredAt: string | null;
+        complaintDeadlineAt: string | null;
+        receiptConfirmedAt: string | null;
+        customerCase: {
+          id: string;
+          reason: string;
+          description: string;
+          returnRequested: boolean;
+          status: string;
+          submittedAt: string;
+          returnAuthorizedAt: string | null;
+          returnDispatchDeadlineAt: string | null;
+        } | null;
         trackingReference: string | null;
         providerName: string | null;
         deliveryFeeMinor: number | null;
@@ -939,8 +1655,26 @@ export class MarketplaceCartService {
       let fulfillment = fulfillments.get(row.fulfillment_id);
       if (!fulfillment) {
         fulfillment = {
+          id: row.fulfillment_id,
           sellerId: row.seller_id,
           status: row.status,
+          deliveredAt: row.customer_delivered_at ? new Date(row.customer_delivered_at).toISOString() : null,
+          complaintDeadlineAt: row.customer_complaint_deadline_at ? new Date(row.customer_complaint_deadline_at).toISOString() : null,
+          receiptConfirmedAt: row.receipt_confirmed_at ? new Date(row.receipt_confirmed_at).toISOString() : null,
+          customerCase: row.customer_case_id ? {
+            id: row.customer_case_id,
+            reason: row.customer_case_reason!,
+            description: row.customer_case_description!,
+            returnRequested: row.customer_case_return_requested!,
+            status: row.customer_case_status!,
+            submittedAt: new Date(row.customer_case_submitted_at!).toISOString(),
+            returnAuthorizedAt: row.customer_case_return_authorized_at
+              ? new Date(row.customer_case_return_authorized_at).toISOString()
+              : null,
+            returnDispatchDeadlineAt: row.customer_case_return_dispatch_deadline_at
+              ? new Date(row.customer_case_return_dispatch_deadline_at).toISOString()
+              : null,
+          } : null,
           trackingReference: row.tracking_reference,
           providerName: row.provider_name,
           deliveryFeeMinor:

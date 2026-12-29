@@ -1908,6 +1908,7 @@ export class SellerService {
       id: string;
       order_number: string;
       status: string;
+      seller_status: string;
       currency: CurrencyCode;
       subtotal_minor: string | number;
       delivery_fee_minor: string | number;
@@ -1922,6 +1923,7 @@ export class SellerService {
          o.id,
          o.order_number::text,
          o.status,
+         COALESCE(seller_order_status.status, 'PENDING_ACCEPTANCE') AS seller_status,
          o.currency,
          o.subtotal_minor,
          o.delivery_fee_minor,
@@ -1936,6 +1938,9 @@ export class SellerService {
        JOIN marketplace_order_items item
          ON item.order_id = o.id
         AND item.seller_id = $1
+       LEFT JOIN marketplace_seller_order_statuses seller_order_status
+         ON seller_order_status.order_id = o.id
+        AND seller_order_status.seller_id = $1
        LEFT JOIN marketplace_order_delivery_selections selection
          ON selection.order_id = o.id
         AND selection.seller_id = item.seller_id
@@ -1943,6 +1948,7 @@ export class SellerService {
          o.id,
          o.order_number,
          o.status,
+         seller_order_status.status,
          o.currency,
          o.subtotal_minor,
          o.delivery_fee_minor,
@@ -1957,6 +1963,7 @@ export class SellerService {
       id: order.id,
       orderNumber: order.order_number,
       status: order.status,
+      sellerStatus: order.seller_status,
       currency: order.currency,
       subtotalMinor: this.toSafeMinor(order.subtotal_minor),
       deliveryFeeMinor: this.toSafeMinor(order.delivery_fee_minor),
@@ -1978,6 +1985,7 @@ export class SellerService {
       id: string;
       order_number: string;
       status: string;
+      seller_status: string;
       currency: CurrencyCode;
       subtotal_minor: string | number;
       delivery_fee_minor: string | number;
@@ -1992,6 +2000,7 @@ export class SellerService {
          o.id,
          o.order_number::text,
          o.status,
+         COALESCE(seller_order_status.status, 'PENDING_ACCEPTANCE') AS seller_status,
          o.currency,
          o.subtotal_minor,
          o.delivery_fee_minor,
@@ -2007,6 +2016,9 @@ export class SellerService {
        JOIN marketplace_order_items item
          ON item.order_id = o.id
         AND item.seller_id = $1
+       LEFT JOIN marketplace_seller_order_statuses seller_order_status
+         ON seller_order_status.order_id = o.id
+        AND seller_order_status.seller_id = $1
        LEFT JOIN marketplace_order_delivery_selections selection
          ON selection.order_id = o.id
         AND selection.seller_id = item.seller_id
@@ -2015,6 +2027,7 @@ export class SellerService {
          o.id,
          o.order_number,
          o.status,
+         seller_order_status.status,
          o.currency,
          o.subtotal_minor,
          o.delivery_fee_minor,
@@ -2068,6 +2081,7 @@ export class SellerService {
       id: order.id,
       orderNumber: order.order_number,
       status: order.status,
+      sellerStatus: order.seller_status,
       currency: order.currency,
       subtotalMinor: this.toSafeMinor(order.subtotal_minor),
       deliveryFeeMinor: this.toSafeMinor(order.delivery_fee_minor),
@@ -2096,6 +2110,109 @@ export class SellerService {
     };
   }
 
+  async updateSellerOrderStatus(
+    userId: string,
+    orderId: string,
+    nextStatus: 'ACCEPTED' | 'PROCESSING' | 'READY_FOR_FULFILLMENT',
+    note?: string,
+  ) {
+    const sellerId = await this.getSellerIdByUserId(userId);
+    const normalizedNote = note?.trim() || null;
+
+    if (normalizedNote && normalizedNote.length > 500) {
+      throw new BadRequestException('Order status note cannot exceed 500 characters.');
+    }
+
+    const allowedTransitions: Record<string, string> = {
+      PENDING_ACCEPTANCE: 'ACCEPTED',
+      ACCEPTED: 'PROCESSING',
+      PROCESSING: 'READY_FOR_FULFILLMENT',
+    };
+
+    return this.database.withTransaction(async (client: PoolClient) => {
+      const orderResult = await client.query<{ status: string }>(
+        `SELECT status
+         FROM marketplace_orders
+         WHERE id = $1
+         FOR UPDATE`,
+        [orderId],
+      );
+
+      if (orderResult.rowCount !== 1) {
+        throw new NotFoundException('Order not found.');
+      }
+
+      const sellerItems = await client.query(
+        `SELECT 1
+         FROM marketplace_order_items
+         WHERE order_id = $1
+           AND seller_id = $2
+         LIMIT 1`,
+        [orderId, sellerId],
+      );
+
+      if (sellerItems.rowCount !== 1) {
+        throw new NotFoundException('Order not found for this seller.');
+      }
+
+      const orderStatus = orderResult.rows[0].status;
+      if (!['PLACED', 'PROCESSING'].includes(orderStatus)) {
+        throw new ConflictException(
+          'This order is not in a state that allows seller processing.',
+        );
+      }
+
+      const stateResult = await client.query<{ status: string }>(
+        `SELECT status
+         FROM marketplace_seller_order_statuses
+         WHERE order_id = $1
+           AND seller_id = $2
+         FOR UPDATE`,
+        [orderId, sellerId],
+      );
+
+      const currentStatus =
+        stateResult.rows[0]?.status ?? 'PENDING_ACCEPTANCE';
+
+      if (allowedTransitions[currentStatus] !== nextStatus) {
+        throw new ConflictException(
+          `Invalid seller order transition: ${currentStatus} to ${nextStatus}.`,
+        );
+      }
+
+      await client.query(
+        `INSERT INTO marketplace_seller_order_statuses
+           (order_id, seller_id, status, updated_by, updated_at)
+         VALUES ($1, $2, $3, $4, now())
+         ON CONFLICT (order_id, seller_id)
+         DO UPDATE SET
+           status = EXCLUDED.status,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = now()`,
+        [orderId, sellerId, nextStatus, userId],
+      );
+
+      await client.query(
+        `INSERT INTO marketplace_seller_order_status_history
+           (order_id, seller_id, from_status, to_status, changed_by, note)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          orderId,
+          sellerId,
+          currentStatus,
+          nextStatus,
+          userId,
+          normalizedNote,
+        ],
+      );
+
+      return {
+        orderId,
+        status: nextStatus,
+        previousStatus: currentStatus,
+      };
+    });
+  }
   private buildSlug(value: string): string {
     const slug = value
       .trim()

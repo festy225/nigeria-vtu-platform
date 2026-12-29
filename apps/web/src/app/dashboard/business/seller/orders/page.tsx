@@ -88,6 +88,9 @@ const [fulfillmentOfficeId, setFulfillmentOfficeId] = useState('');
 const [fulfillmentBusy, setFulfillmentBusy] = useState(false);
 const [fulfillmentError, setFulfillmentError] = useState('');
 const [fulfillmentMessage] = useState('');
+const [sellerStatusBusy, setSellerStatusBusy] = useState(false);
+const [sellerStatusError, setSellerStatusError] = useState('');
+const [sellerStatusMessage, setSellerStatusMessage] = useState('');
 const [refreshing, setRefreshing] = useState(false);
 
 const loadOrders = useCallback(async (isRefresh = false) => {
@@ -140,6 +143,32 @@ try {
 
 };
 
+
+const updateSellerStatus = async (
+  nextStatus: 'ACCEPTED' | 'PROCESSING' | 'READY_FOR_FULFILLMENT',
+) => {
+  if (!selectedOrder || sellerStatusBusy) return;
+
+  const orderId = selectedOrder.id;
+  setSellerStatusBusy(true);
+  setSellerStatusError('');
+  setSellerStatusMessage('');
+
+  try {
+    await api.updateSellerOrderStatus(orderId, nextStatus);
+    setSellerStatusMessage(
+      `Order marked as ${nextStatus.replaceAll('_', ' ').toLowerCase()}.`,
+    );
+    await openOrder(orderId);
+    await loadOrders(true);
+  } catch (err) {
+    setSellerStatusError(
+      err instanceof Error ? err.message : 'Could not update this order.',
+    );
+  } finally {
+    setSellerStatusBusy(false);
+  }
+};
 
 const loadFulfillment = async () => {
   if (!selectedOrder) return;
@@ -480,6 +509,55 @@ share of each order.
           <div className="space-y-6 p-5 sm:p-6">
             <div className="flex flex-wrap items-center gap-3">
               <StatusBadge status={selectedOrder.status} />
+              <span className="text-xs font-semibold text-slate-500">
+                Your order status:
+              </span>
+              <StatusBadge status={selectedOrder.sellerStatus} />
+
+              {selectedOrder.sellerStatus === 'PENDING_ACCEPTANCE' && (
+                <button
+                  type="button"
+                  disabled={sellerStatusBusy}
+                  onClick={() => void updateSellerStatus('ACCEPTED')}
+                  className="rounded-lg bg-[#08205B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#123477] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {sellerStatusBusy ? 'Updating…' : 'Accept order'}
+                </button>
+              )}
+
+              {selectedOrder.sellerStatus === 'ACCEPTED' && (
+                <button
+                  type="button"
+                  disabled={sellerStatusBusy}
+                  onClick={() => void updateSellerStatus('PROCESSING')}
+                  className="rounded-lg bg-[#08205B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#123477] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {sellerStatusBusy ? 'Updating…' : 'Start processing'}
+                </button>
+              )}
+
+              {selectedOrder.sellerStatus === 'PROCESSING' && (
+                <button
+                  type="button"
+                  disabled={sellerStatusBusy}
+                  onClick={() => void updateSellerStatus('READY_FOR_FULFILLMENT')}
+                  className="rounded-lg bg-[#08205B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#123477] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {sellerStatusBusy ? 'Updating…' : 'Ready for fulfillment'}
+                </button>
+              )}
+
+              {sellerStatusError && (
+                <p role="alert" className="w-full rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                  {sellerStatusError}
+                </p>
+              )}
+              {sellerStatusMessage && (
+                <p role="status" className="w-full rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">
+                  {sellerStatusMessage}
+                </p>
+              )}
+
               <span className="text-sm text-slate-500">
                 Placed {formatDate(selectedOrder.createdAt)}
               </span>

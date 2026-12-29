@@ -1114,6 +1114,33 @@ export class MarketplaceFulfillmentService {
         );
       }
 
+      if (validEvents.some((event) => event.status === "DELIVERED")) {
+        // Record the earliest provider delivery event and snapshot the
+        // currently configured customer complaint window.
+        await client.query(
+          `UPDATE marketplace_fulfillments fulfillment
+           SET customer_delivered_at = delivery.delivered_at,
+               customer_complaint_deadline_at =
+                 delivery.delivered_at
+                 + make_interval(hours => policy.complaint_window_hours),
+               updated_at = now()
+           FROM (
+             SELECT MIN(occurred_at) AS delivered_at
+             FROM marketplace_fulfillment_tracking_events
+             WHERE fulfillment_id = $1
+               AND status = 'DELIVERED'
+           ) delivery
+           CROSS JOIN marketplace_order_policy_settings policy
+           WHERE fulfillment.id = $1
+             AND delivery.delivered_at IS NOT NULL
+             AND (
+               fulfillment.customer_delivered_at IS NULL
+               OR delivery.delivered_at < fulfillment.customer_delivered_at
+             )
+             AND policy.id = true`,
+          [fulfillment.id],
+        );
+      }
       if (!nextStatus) {
         return;
       }

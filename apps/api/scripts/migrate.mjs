@@ -101,7 +101,22 @@ const migrations = [
   '0067_logistics_quotation_order_integrity.sql',
   '0068_logistics_checkout_and_management.sql',
   '0069_customer_product_attribute_selections.sql',
-  '0070_product_attribute_customer_selection.sql'
+  '0070_product_attribute_customer_selection.sql',
+  '0071_marketplace_seller_order_management.sql',
+  '0072_marketplace_customer_order_actions.sql',
+  '0073_marketplace_product_warranty_configuration.sql',
+  '0074_chimzo_electronics_appliances_category_expansion.sql',
+  '0075_chimzo_home_living_category_expansion.sql',
+  '0076_chimzo_fashion_category_expansion.sql',
+  '0077_chimzo_solar_power_category_expansion.sql',
+  '0078_chimzo_smart_home_security_category_expansion.sql',
+  '0079_chimzo_grocery_essentials_category_expansion.sql',
+
+  '0080_chimzo_phones_accessories_category_expansion.sql',
+  '0081_chimzo_footwear_category_expansion.sql',
+  '0082_chimzo_sports_fitness_taxonomy_restructure.sql',
+  '0083_chimzo_sports_fitness_category_cleanup.sql',
+  '0084_chimzo_fashion_bags_accessories_consolidation.sql',
 ];
 
 const migrationsDirectory = resolve(repoRoot, 'database/migrations');

@@ -259,6 +259,20 @@ export class SellerController {
     return this.sellers.getSellerOrder(user.id, orderId);
   }
 
+  @Patch('orders/:id/status')
+  @RequiresFeature('SELLER_STORES_ENABLED')
+  updateSellerOrderStatus(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) orderId: string,
+    @Body() body: { status: 'ACCEPTED' | 'PROCESSING' | 'READY_FOR_FULFILLMENT'; note?: string },
+  ) {
+    return this.sellers.updateSellerOrderStatus(
+      user.id,
+      orderId,
+      body.status,
+      body.note,
+    );
+  }
   @Get('products')
   @RequiresFeature('SELLER_STORES_ENABLED')
   listSellerProducts(@CurrentUser() user: AuthenticatedUser) {

@@ -194,7 +194,7 @@ export default function EditSellerProductPage({
           assignments.map((assignment) => [
             assignment.attributeId,
             {
-              customerSelectable: assignment.customerSelectable ?? true,
+              customerSelectable: assignment.customerSelectable ?? false,
               customerSelectionRequired: assignment.customerSelectionRequired ?? false,
             },
           ]),
@@ -381,11 +381,11 @@ export default function EditSellerProductPage({
           customerSelectable:
             !attribute.variant_defining &&
             ['SELECT', 'MULTI_SELECT'].includes(attribute.attribute_type) &&
-            (customerSelectionSettings[attribute.id]?.customerSelectable ?? true),
+            (customerSelectionSettings[attribute.id]?.customerSelectable ?? false),
           customerSelectionRequired:
             !attribute.variant_defining &&
             ['SELECT', 'MULTI_SELECT'].includes(attribute.attribute_type) &&
-            (customerSelectionSettings[attribute.id]?.customerSelectable ?? true) &&
+            (customerSelectionSettings[attribute.id]?.customerSelectable ?? false) &&
             (customerSelectionSettings[attribute.id]?.customerSelectionRequired ?? false),
           ...(attribute.attribute_type === 'TEXT' ||
           attribute.attribute_type === 'NUMBER' ||
@@ -400,7 +400,7 @@ export default function EditSellerProductPage({
         result.map((assignment) => [
           assignment.attributeId,
           {
-            customerSelectable: assignment.customerSelectable ?? true,
+            customerSelectable: assignment.customerSelectable ?? false,
             customerSelectionRequired: assignment.customerSelectionRequired ?? false,
           },
         ]),
@@ -944,7 +944,7 @@ export default function EditSellerProductPage({
               )
               .map((attribute) => {
                 const settings = customerSelectionSettings[attribute.id] ?? {
-                  customerSelectable: true,
+                  customerSelectable: false,
                   customerSelectionRequired: false,
                 };
 

@@ -392,6 +392,7 @@ export interface SellerOrder {
   id: string;
   orderNumber: string;
   status: string;
+  sellerStatus: string;
   currency: CurrencyCode;
   subtotalMinor: number;
   deliveryFeeMinor: number;
@@ -699,9 +700,25 @@ export interface MarketplaceCustomerOrderItem {
   imageUrl: string | null;
 }
 
+export interface MarketplaceCustomerFulfillmentCase {
+  id: string;
+  reason: string;
+  description: string;
+  returnRequested: boolean;
+  status: string;
+  submittedAt: string;
+  returnAuthorizedAt: string | null;
+  returnDispatchDeadlineAt: string | null;
+}
+
 export interface MarketplaceCustomerOrderFulfillment {
+  id: string;
   sellerId: string;
   status: string;
+  deliveredAt: string | null;
+  complaintDeadlineAt: string | null;
+  receiptConfirmedAt: string | null;
+  customerCase: MarketplaceCustomerFulfillmentCase | null;
   trackingReference: string | null;
   providerName?: string | null;
   deliveryFeeMinor?: number | null;
@@ -1743,6 +1760,19 @@ passwordResetConfirm: (token: string, password: string) =>
     authenticatedFetch<SellerOrderDetail>(
       `/sellers/orders/${encodeURIComponent(orderId)}`,
     ),
+  updateSellerOrderStatus: (
+    orderId: string,
+    status: 'ACCEPTED' | 'PROCESSING' | 'READY_FOR_FULFILLMENT',
+    note?: string,
+  ) =>
+    authenticatedFetch<{
+      orderId: string;
+      status: string;
+      previousStatus: string;
+    }>(`/sellers/orders/${encodeURIComponent(orderId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, note }),
+    }),
   getSellerFulfillment: (orderId: string) =>
     authenticatedFetch<SellerFulfillment>(
       `/marketplace/fulfillment/${encodeURIComponent(orderId)}`,
@@ -2004,6 +2034,32 @@ passwordResetConfirm: (token: string, password: string) =>
   getMarketplaceCustomerOrderDetails: (orderId: string) =>
     authenticatedFetch<MarketplaceCustomerOrderDetail>(
       `/marketplace/cart/orders/${encodeURIComponent(orderId)}`,
+    ),
+
+  confirmMarketplaceCustomerFulfillmentReceipt: (
+    orderId: string,
+    fulfillmentId: string,
+  ) =>
+    authenticatedFetch<{
+      fulfillmentId: string;
+      confirmedAt: string;
+    }>(
+      `/marketplace/cart/orders/${encodeURIComponent(orderId)}/fulfillments/${encodeURIComponent(fulfillmentId)}/confirm-receipt`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+
+  createMarketplaceCustomerFulfillmentCase: (
+    orderId: string,
+    fulfillmentId: string,
+    input: {
+      reason: 'NOT_AS_DESCRIBED' | 'DAMAGED' | 'MISSING_ITEMS' | 'WRONG_ITEM' | 'OTHER';
+      description: string;
+      returnRequested: boolean;
+    },
+  ) =>
+    authenticatedFetch<MarketplaceCustomerFulfillmentCase>(
+      `/marketplace/cart/orders/${encodeURIComponent(orderId)}/fulfillments/${encodeURIComponent(fulfillmentId)}/cases`,
+      { method: 'POST', body: JSON.stringify(input) },
     ),
 
   getMarketplaceOrderPaymentStatus: (orderId: string) =>
