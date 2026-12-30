@@ -42,6 +42,7 @@ export interface ProductAttributeAssignment {
   name: string;
   attributeType: 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'NUMBER' | 'BOOLEAN';
   required: boolean;
+  requiredLocked: boolean;
   variantDefining: boolean;
   customerSelectable: boolean;
   customerSelectionRequired: boolean;
@@ -89,6 +90,7 @@ export class MarketplaceProductAttributeService {
       attribute_code: string;
       attribute_name: string;
       attribute_type: 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'NUMBER' | 'BOOLEAN';
+      required_locked: boolean;
       required: boolean;
       variant_defining: boolean;
       customer_selectable: boolean;
@@ -103,6 +105,7 @@ export class MarketplaceProductAttributeService {
               attribute.name AS attribute_name,
               attribute.attribute_type,
               assignment.required,
+              attribute.required_locked,
               attribute.variant_defining,
               assignment.customer_selectable,
               assignment.customer_selection_required,
@@ -140,6 +143,7 @@ export class MarketplaceProductAttributeService {
           name: row.attribute_name,
           attributeType: row.attribute_type,
           required: row.required,
+          requiredLocked: row.required_locked,
           variantDefining: row.variant_defining,
           customerSelectable: row.customer_selectable,
           customerSelectionRequired: row.customer_selection_required,
@@ -283,6 +287,26 @@ export class MarketplaceProductAttributeService {
       if (lockedRemoval.rows.length) {
         throw new BadRequestException(
           `These administrator-locked attributes cannot be removed: ${lockedRemoval.rows.map((row) => row.name).join(', ')}`,
+        );
+      }
+
+      // Every enabled, administrator-locked category attribute must be
+      // retained, even when it was locked after this product was created.
+      // Variant-linked attributes are already included in keepAttributeIds.
+      const missingLockedAttributes = await client.query<{ id: string; name: string }>(
+        `SELECT id, name
+         FROM marketplace_product_attributes
+         WHERE category_id = $1
+           AND enabled = true
+           AND required_locked = true
+           AND NOT (id = ANY($2::uuid[]))
+         FOR SHARE`,
+        [product.category_id, keepAttributeIds],
+      );
+
+      if (missingLockedAttributes.rows.length) {
+        throw new BadRequestException(
+          `These administrator-locked attributes must be assigned to this product: ${missingLockedAttributes.rows.map((row) => row.name).join(', ')}`,
         );
       }
 
@@ -733,6 +757,7 @@ export class MarketplaceProductAttributeService {
       attribute_code: string;
       attribute_name: string;
       attribute_type: 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'NUMBER' | 'BOOLEAN';
+      required_locked: boolean;
       required: boolean;
       variant_defining: boolean;
       customer_selectable: boolean;
@@ -747,6 +772,7 @@ export class MarketplaceProductAttributeService {
               attribute.name AS attribute_name,
               attribute.attribute_type,
               assignment.required,
+              attribute.required_locked,
               attribute.variant_defining,
               assignment.customer_selectable,
               assignment.customer_selection_required,
@@ -778,6 +804,7 @@ export class MarketplaceProductAttributeService {
           name: row.attribute_name,
           attributeType: row.attribute_type,
           required: row.required,
+          requiredLocked: row.required_locked,
           variantDefining: row.variant_defining,
           customerSelectable: row.customer_selectable,
           customerSelectionRequired: row.customer_selection_required,

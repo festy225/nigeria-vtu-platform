@@ -65,6 +65,8 @@ export default function EditSellerProductPage({
   const [attributesLoading, setAttributesLoading] = useState(true);
   const [attributeSelections, setAttributeSelections] = useState<Record<string, string[]>>({});
   const [attributeTextValues, setAttributeTextValues] = useState<Record<string, string>>({});
+  const [includedAttributeIds, setIncludedAttributeIds] = useState<string[]>([]);
+  const [requiredStatuses, setRequiredStatuses] = useState<Record<string, boolean>>({});
   const [customerSelectionSettings, setCustomerSelectionSettings] = useState<
     Record<string, { customerSelectable: boolean; customerSelectionRequired: boolean }>
   >({});
@@ -190,6 +192,26 @@ export default function EditSellerProductPage({
         setAttributes(options);
         const assigned = assignmentSelections(assignments, options);
         setAttributeSelections(assigned);
+        setIncludedAttributeIds(Array.from(new Set([
+          ...assignments.map((assignment) => assignment.attributeId),
+          ...options
+            .filter((attribute) => attribute.required_locked)
+            .map((attribute) => attribute.id),
+        ])));
+        setRequiredStatuses(Object.fromEntries(
+          options.map((attribute) => {
+            const assignment = assignments.find(
+              (item) => item.attributeId === attribute.id,
+            );
+
+            return [
+              attribute.id,
+              attribute.required_locked || (
+                assignment ? assignment.required : attribute.required
+              ),
+            ];
+          }),
+        ));
         setCustomerSelectionSettings(Object.fromEntries(
           assignments.map((assignment) => [
             assignment.attributeId,
@@ -313,6 +335,27 @@ export default function EditSellerProductPage({
     [attributes, attributeSelections, variantPage],
   );
 
+  function toggleAttributeIncluded(attributeId: string, included: boolean) {
+    const attribute = attributes.find((item) => item.id === attributeId);
+    if (!attribute || attribute.required_locked) return;
+
+    setIncludedAttributeIds((current) => included
+      ? Array.from(new Set([...current, attributeId]))
+      : current.filter((id) => id !== attributeId));
+    setAttributesDirty(true);
+  }
+
+  function updateAttributeRequired(attributeId: string, required: boolean) {
+    const attribute = attributes.find((item) => item.id === attributeId);
+    if (!attribute || attribute.required_locked) return;
+
+    setRequiredStatuses((current) => ({
+      ...current,
+      [attributeId]: required,
+    }));
+    setAttributesDirty(true);
+  }
+
   function updateAttributeSelection(attributeId: string, valueIds: string[], value: string) {
     setVariantPage(0);
     setAttributeSelections((current) => {
@@ -375,8 +418,13 @@ export default function EditSellerProductPage({
     setNotice('');
     try {
       const selection = attributes
+        .filter((attribute) =>
+          attribute.required_locked || includedAttributeIds.includes(attribute.id),
+        )
         .map((attribute) => ({
           attributeId: attribute.id,
+          required: attribute.required_locked ||
+            (requiredStatuses[attribute.id] ?? attribute.required),
           valueIds: attributeSelections[attribute.id] ?? [],
           customerSelectable:
             !attribute.variant_defining &&
@@ -392,10 +440,29 @@ export default function EditSellerProductPage({
           attribute.attribute_type === 'BOOLEAN'
             ? { value: attributeTextValues[attribute.id] ?? '' }
             : {}),
-        }))
-        .filter((attribute) => attribute.valueIds.length > 0 || attribute.value?.trim());
+        }));
       const result = await api.replaceSellerProductAttributes(productId, selection);
       setAttributeSelections(assignmentSelections(result, attributes));
+      setIncludedAttributeIds(Array.from(new Set([
+        ...result.map((assignment) => assignment.attributeId),
+        ...attributes
+          .filter((attribute) => attribute.required_locked)
+          .map((attribute) => attribute.id),
+      ])));
+      setRequiredStatuses(Object.fromEntries(
+        attributes.map((attribute) => {
+          const assignment = result.find(
+            (item) => item.attributeId === attribute.id,
+          );
+
+          return [
+            attribute.id,
+            attribute.required_locked || (
+              assignment ? assignment.required : attribute.required
+            ),
+          ];
+        }),
+      ));
       setCustomerSelectionSettings(Object.fromEntries(
         result.map((assignment) => [
           assignment.attributeId,
@@ -789,7 +856,11 @@ export default function EditSellerProductPage({
       return;
     }
     const missingAttributes = attributes
-      .filter((attribute) => attribute.required)
+      .filter((attribute) =>
+        (attribute.required_locked || includedAttributeIds.includes(attribute.id)) &&
+        (attribute.required_locked ||
+          (requiredStatuses[attribute.id] ?? attribute.required))
+      )
       .filter((attribute) =>
         attribute.attribute_type === 'TEXT' ||
         attribute.attribute_type === 'NUMBER' ||
@@ -830,8 +901,7 @@ export default function EditSellerProductPage({
   const hasVariants = variants.length > 0;
   const canChangeCategory = !attributesLoading &&
     !hasVariants &&
-    Object.values(attributeSelections).every((values) => values.length === 0) &&
-    Object.values(attributeTextValues).every((value) => !value.trim());
+    includedAttributeIds.length === 0;
   const canSubmit = product.status === 'DRAFT' || product.status === 'REJECTED';
 
   return (
@@ -925,7 +995,11 @@ export default function EditSellerProductPage({
             attributes={attributes}
             valueIds={attributeSelections}
             values={attributeTextValues}
+            includedAttributeIds={includedAttributeIds}
+            requiredStatuses={requiredStatuses}
             onChange={updateAttributeSelection}
+            onToggleIncluded={toggleAttributeIncluded}
+            onRequiredChange={updateAttributeRequired}
             disabledAttributeIds={[]}
           />
           <div className="space-y-3 rounded-md border border-slate-200 bg-slate-50 p-4">
@@ -940,7 +1014,7 @@ export default function EditSellerProductPage({
               .filter((attribute) =>
                 !attribute.variant_defining &&
                 ['SELECT', 'MULTI_SELECT'].includes(attribute.attribute_type) &&
-                (attributeSelections[attribute.id]?.length ?? 0) > 0
+                includedAttributeIds.includes(attribute.id)
               )
               .map((attribute) => {
                 const settings = customerSelectionSettings[attribute.id] ?? {

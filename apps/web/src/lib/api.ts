@@ -534,6 +534,7 @@ export interface MarketplaceProductAttribute {
   description: string | null;
   attribute_type: 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'NUMBER' | 'BOOLEAN';
   required: boolean;
+  required_locked: boolean;
   variant_defining: boolean;
   enabled: boolean;
   sort_order: number;
@@ -554,6 +555,7 @@ export interface SellerProductAttributeAssignment {
   name: string;
   attributeType: string;
   required: boolean;
+  requiredLocked: boolean;
   variantDefining: boolean;
   customerSelectable: boolean;
   customerSelectionRequired: boolean;
@@ -1677,6 +1679,7 @@ passwordResetConfirm: (token: string, password: string) =>
     productId: string,
     attributes: Array<{
       attributeId: string;
+      required?: boolean;
       valueIds?: string[];
       value?: string;
       customerSelectable?: boolean;
@@ -1922,6 +1925,7 @@ passwordResetConfirm: (token: string, password: string) =>
       description?: string | null;
       attributeType: MarketplaceProductAttribute['attribute_type'];
       required?: boolean;
+      requiredLocked?: boolean;
       variantDefining?: boolean;
       sortOrder?: number;
     },
@@ -1938,6 +1942,7 @@ passwordResetConfirm: (token: string, password: string) =>
       description: string | null;
       attributeType: MarketplaceProductAttribute['attribute_type'];
       required: boolean;
+      requiredLocked: boolean;
       variantDefining: boolean;
       enabled: boolean;
       sortOrder: number;

@@ -174,6 +174,37 @@ describe('MarketplaceProductAttributeService', () => {
             value: '42',
           },
         ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            attribute_id: 'attribute-color',
+            attribute_code: 'color',
+            attribute_name: 'Color',
+            text_value: null,
+            value_id: 'value-black',
+            value_code: 'black',
+            value: 'Black',
+          },
+          {
+            attribute_id: 'attribute-color',
+            attribute_code: 'color',
+            attribute_name: 'Color',
+            text_value: null,
+            value_id: 'value-white',
+            value_code: 'white',
+            value: 'White',
+          },
+          {
+            attribute_id: 'attribute-size',
+            attribute_code: 'size',
+            attribute_name: 'Size',
+            text_value: null,
+            value_id: 'value-42',
+            value_code: '42',
+            value: '42',
+          },
+        ],
       });
 
     const result = await service.replaceAssignments('user-id', product.id, {
@@ -211,8 +242,8 @@ describe('MarketplaceProductAttributeService', () => {
       ['attribute-color', 'attribute-size'],
       'category-id',
     ]);
-    expect(client.query.mock.calls[8]?.[0]).toContain('DELETE FROM marketplace_product_attribute_assignments');
-    expect(client.query.mock.calls[9]?.[1]).toEqual([
+    expect(client.query.mock.calls[9]?.[0]).toContain('DELETE FROM marketplace_product_attribute_assignments');
+    expect(client.query.mock.calls[10]?.[1]).toEqual([
       product.id,
       product.category_id,
       'attribute-color',
@@ -220,7 +251,7 @@ describe('MarketplaceProductAttributeService', () => {
       false,
       false,
     ]);
-    expect(client.query.mock.calls[13]?.[1]).toEqual([
+    expect(client.query.mock.calls[14]?.[1]).toEqual([
       product.id,
       product.category_id,
       'attribute-size',
@@ -291,6 +322,38 @@ describe('MarketplaceProductAttributeService', () => {
     expect(
       String(valueInsertCalls[0]?.[0]),
     ).toContain('ON CONFLICT');
+  });
+
+  it('rejects replacement when a newly locked category attribute is missing', async () => {
+    client.query
+      .mockResolvedValueOnce({ rows: [] }) // Lock attribute tables
+      .mockResolvedValueOnce({ rows: [product] })
+      .mockResolvedValueOnce({ rows: [{ id: product.category_id }] })
+      .mockResolvedValueOnce({ rows: [] }) // Existing assignments
+      .mockResolvedValueOnce({ rows: [] }) // Variant-linked attributes
+      .mockResolvedValueOnce({ rows: [] }) // Previously assigned locked removals
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 'attribute-newly-locked',
+          name: 'Material',
+        }],
+      });
+
+    await expect(
+      service.replaceAssignments('user-id', product.id, {
+        attributes: [],
+      }),
+    ).rejects.toThrow(
+      'These administrator-locked attributes must be assigned to this product: Material',
+    );
+
+    expect(
+      client.query.mock.calls.some(([query]) =>
+        String(query).includes(
+          'DELETE FROM marketplace_product_attribute_assignments',
+        ),
+      ),
+    ).toBe(false);
   });
 
   it('rejects removing an attribute still used by existing variants', async () => {
@@ -416,6 +479,15 @@ describe('MarketplaceProductAttributeService', () => {
         value_id: null,
         value_code: null,
         value: null,
+      }] })
+      .mockResolvedValueOnce({ rows: [{
+        attribute_id: 'attribute-weight',
+        attribute_code: 'weight',
+        attribute_name: 'Weight',
+        text_value: '2.5',
+        value_id: null,
+        value_code: null,
+        value: null,
       }] });
 
     const result = await service.replaceAssignments('user-id', product.id, {
@@ -423,8 +495,8 @@ describe('MarketplaceProductAttributeService', () => {
     });
 
     expect(client.query.mock.calls[4]?.[0]).toContain('LEFT JOIN');
-    expect(client.query.mock.calls[8]?.[0]).toContain('text_value');
-    expect(client.query.mock.calls[8]?.[1]).toEqual([
+    expect(client.query.mock.calls[9]?.[0]).toContain('text_value');
+    expect(client.query.mock.calls[9]?.[1]).toEqual([
       product.id,
       product.category_id,
       'attribute-weight',
@@ -469,6 +541,15 @@ describe('MarketplaceProductAttributeService', () => {
         value_id: null,
         value_code: null,
         value: null,
+      }] })
+      .mockResolvedValueOnce({ rows: [{
+        attribute_id: 'attribute-brand',
+        attribute_code: 'brand',
+        attribute_name: 'Brand',
+        text_value: 'A seller-entered boutique label',
+        value_id: null,
+        value_code: null,
+        value: null,
       }] });
 
     await expect(
@@ -487,7 +568,7 @@ describe('MarketplaceProductAttributeService', () => {
     expect(client.query.mock.calls.some(([query]) =>
       String(query).includes('FROM marketplace_product_attribute_values'),
     )).toBe(false);
-    expect(client.query.mock.calls[8]?.[1]).toEqual([
+    expect(client.query.mock.calls[9]?.[1]).toEqual([
       product.id,
       product.category_id,
       'attribute-brand',
@@ -644,6 +725,8 @@ describe('MarketplaceProductAttributeService', () => {
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({
         rows: [{
           attribute_id: 'attribute-color',
@@ -661,7 +744,7 @@ describe('MarketplaceProductAttributeService', () => {
       ],
     });
     expect(client.query.mock.calls[5]?.[0]).toContain('LEFT JOIN');
-    expect(client.query.mock.calls[8]?.[0]).toContain(
+    expect(client.query.mock.calls[9]?.[0]).toContain(
       'DELETE FROM marketplace_product_attribute_assignments',
     );
 

@@ -30,6 +30,8 @@ export default function NewSellerProductPage() {
   const [attributesError, setAttributesError] = useState('');
   const [attributeSelections, setAttributeSelections] = useState<Record<string, string[]>>({});
   const [attributeTextValues, setAttributeTextValues] = useState<Record<string, string>>({});
+  const [includedAttributeIds, setIncludedAttributeIds] = useState<string[]>([]);
+  const [requiredStatuses, setRequiredStatuses] = useState<Record<string, boolean>>({});
   const [variantDrafts, setVariantDrafts] = useState<Record<string, {
     sku: string;
     price: string;
@@ -101,6 +103,8 @@ export default function NewSellerProductPage() {
       setAttributes([]);
       setAttributeSelections({});
       setAttributeTextValues({});
+      setIncludedAttributeIds([]);
+      setRequiredStatuses({});
       setAttributesLoading(false);
       setAttributesError('');
       return () => { active = false; };
@@ -120,6 +124,17 @@ export default function NewSellerProductPage() {
         setAttributes(loadedAttributes);
         setAttributeSelections({});
         setAttributeTextValues({});
+        setIncludedAttributeIds(
+          loadedAttributes
+            .filter((attribute) => attribute.required_locked)
+            .map((attribute) => attribute.id),
+        );
+        setRequiredStatuses(Object.fromEntries(
+          loadedAttributes.map((attribute) => [
+            attribute.id,
+            attribute.required_locked || attribute.required,
+          ]),
+        ));
         setVariantDrafts({});
       })
       .catch((reason: unknown) => {
@@ -134,6 +149,25 @@ export default function NewSellerProductPage() {
 
     return () => { active = false; };
   }, [categoryId]);
+
+  function toggleAttributeIncluded(attributeId: string, included: boolean) {
+    const attribute = attributes.find((item) => item.id === attributeId);
+    if (!attribute || attribute.required_locked) return;
+
+    setIncludedAttributeIds((current) => included
+      ? Array.from(new Set([...current, attributeId]))
+      : current.filter((id) => id !== attributeId));
+  }
+
+  function updateAttributeRequired(attributeId: string, required: boolean) {
+    const attribute = attributes.find((item) => item.id === attributeId);
+    if (!attribute || attribute.required_locked) return;
+
+    setRequiredStatuses((current) => ({
+      ...current,
+      [attributeId]: required,
+    }));
+  }
 
   function updateAttributeSelection(attributeId: string, valueIds: string[], value: string) {
     setVariantPage(0);
@@ -253,16 +287,20 @@ export default function NewSellerProductPage() {
       setCreatedProductId(product.id);
 
       const assignments = attributes
+        .filter((attribute) =>
+          attribute.required_locked || includedAttributeIds.includes(attribute.id),
+        )
         .map((attribute) => ({
           attributeId: attribute.id,
+          required: attribute.required_locked ||
+            (requiredStatuses[attribute.id] ?? attribute.required),
           valueIds: attributeSelections[attribute.id] ?? [],
           ...(attribute.attribute_type === 'TEXT' ||
           attribute.attribute_type === 'NUMBER' ||
           attribute.attribute_type === 'BOOLEAN'
             ? { value: attributeTextValues[attribute.id] ?? '' }
             : {}),
-        }))
-        .filter((attribute) => attribute.valueIds.length > 0 || attribute.value?.trim());
+        }));
 
       if (assignments.length) {
         try {
@@ -406,7 +444,11 @@ export default function NewSellerProductPage() {
               attributes={attributes}
               valueIds={attributeSelections}
               values={attributeTextValues}
+              includedAttributeIds={includedAttributeIds}
+              requiredStatuses={requiredStatuses}
               onChange={updateAttributeSelection}
+              onToggleIncluded={toggleAttributeIncluded}
+              onRequiredChange={updateAttributeRequired}
             />
           ) : (
             <p className="text-sm text-slate-500">

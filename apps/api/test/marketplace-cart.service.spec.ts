@@ -404,6 +404,7 @@ describe("MarketplaceCartService", () => {
         productName: "Native Wear",
         sellerName: "Store",
         variantAttributes: [],
+        productAttributeSelections: [],
         quantity: 1,
         unitPriceMinor: 1200,
         lineTotalMinor: 1200,

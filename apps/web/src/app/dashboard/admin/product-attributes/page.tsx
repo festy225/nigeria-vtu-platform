@@ -24,6 +24,7 @@ type AttributeDraft = {
   description: string;
   attributeType: MarketplaceProductAttribute["attribute_type"];
   required: boolean;
+  requiredLocked: boolean;
   variantDefining: boolean;
   enabled: boolean;
   sortOrder: string;
@@ -36,6 +37,7 @@ function emptyDraft(): AttributeDraft {
     description: "",
     attributeType: "SELECT",
     required: false,
+    requiredLocked: false,
     variantDefining: false,
     enabled: true,
     sortOrder: "0",
@@ -130,6 +132,7 @@ function ProductAttributeManagement() {
       description: selectedAttribute.description ?? "",
       attributeType: selectedAttribute.attribute_type,
       required: selectedAttribute.required,
+      requiredLocked: selectedAttribute.required_locked,
       variantDefining: selectedAttribute.variant_defining,
       enabled: selectedAttribute.enabled,
       sortOrder: String(selectedAttribute.sort_order),
@@ -189,7 +192,8 @@ function ProductAttributeManagement() {
       name,
       description: draft.description.trim() || null,
       attributeType: draft.attributeType,
-      required: draft.required,
+      required: draft.requiredLocked || draft.required,
+      requiredLocked: draft.requiredLocked,
       variantDefining: draft.variantDefining,
       sortOrder: Number(draft.sortOrder),
       ...(selectedAttribute ? { enabled: draft.enabled } : {}),
@@ -625,7 +629,27 @@ function ProductAttributeManagement() {
                   <input type="number" step="1" value={draft.sortOrder} onChange={(event) => setDraft((current) => ({ ...current, sortOrder: event.target.value }))} className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900" />
                 </label>
                 <div className="flex flex-col justify-end gap-2 pb-2">
-                  <label className="inline-flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={draft.required} onChange={(event) => setDraft((current) => ({ ...current, required: event.target.checked }))} /> Required before verification</label>
+                  <label className="inline-flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={draft.required}
+                      disabled={draft.requiredLocked}
+                      onChange={(event) => setDraft((current) => ({ ...current, required: event.target.checked }))}
+                    />
+                    Required before verification
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={draft.requiredLocked}
+                      onChange={(event) => setDraft((current) => ({
+                        ...current,
+                        requiredLocked: event.target.checked,
+                        required: event.target.checked ? true : current.required,
+                      }))}
+                    />
+                    Required and locked for sellers
+                  </label>
                   <label className="inline-flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={draft.variantDefining} disabled={draft.attributeType !== "SELECT" && draft.attributeType !== "MULTI_SELECT"} onChange={(event) => setDraft((current) => ({ ...current, variantDefining: event.target.checked }))} /> Defines variant combinations</label>
                   {selectedAttribute && <label className="inline-flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} /> Attribute enabled</label>}
                 </div>
