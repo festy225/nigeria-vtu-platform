@@ -1062,7 +1062,7 @@ describe('SellerService membership eligibility', () => {
       status: 'PLACED',
       itemCount: 1,
       sellerTotalMinor: 125000,
-      items: [{
+      items: [expect.objectContaining({
         id: 'item-id',
         productId: 'product-id',
         variantId: 'variant-id',
@@ -1075,7 +1075,7 @@ describe('SellerService membership eligibility', () => {
         unitPriceMinor: 62500,
         lineTotalMinor: 125000,
         currency: 'NGN',
-      }],
+      })],
     }));
 
     expect(database.query).toHaveBeenCalledTimes(3);

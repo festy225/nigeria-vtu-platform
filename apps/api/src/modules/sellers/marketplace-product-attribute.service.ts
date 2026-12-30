@@ -23,6 +23,8 @@ interface SelectedAttributeRow {
   name: string;
   attribute_type: MarketplaceProductAttributeType;
   variant_defining: boolean;
+  required: boolean;
+  required_locked: boolean;
   enabled: boolean;
 }
 
@@ -100,7 +102,7 @@ export class MarketplaceProductAttributeService {
               attribute.code AS attribute_code,
               attribute.name AS attribute_name,
               attribute.attribute_type,
-              attribute.required,
+              assignment.required,
               attribute.variant_defining,
               assignment.customer_selectable,
               assignment.customer_selection_required,
@@ -189,8 +191,8 @@ export class MarketplaceProductAttributeService {
         dto.attributes,
         valueIds,
       );
-      this.validateAttributeSelections(attributes, dto.attributes);
       const before = await this.readAssignmentIds(client, productId);
+      this.validateAttributeSelections(attributes, dto.attributes, before);
 
       // Identify attributes that existing variants depend on.
       const variantAttributeResult = await client.query<{
@@ -266,6 +268,24 @@ export class MarketplaceProductAttributeService {
         ...dto.attributes.map((selection) => selection.attributeId),
       ]));
 
+      const lockedRemoval = await client.query<{ name: string }>(
+        `SELECT attribute.name
+         FROM marketplace_product_attribute_assignments assignment
+         JOIN marketplace_product_attributes attribute
+           ON attribute.id = assignment.attribute_id
+         WHERE assignment.product_id = $1
+           AND NOT (assignment.attribute_id = ANY($2::uuid[]))
+           AND attribute.required_locked = true
+         FOR UPDATE OF assignment`,
+        [productId, keepAttributeIds],
+      );
+
+      if (lockedRemoval.rows.length) {
+        throw new BadRequestException(
+          `These administrator-locked attributes cannot be removed: ${lockedRemoval.rows.map((row) => row.name).join(', ')}`,
+        );
+      }
+
       await client.query(
         `DELETE FROM marketplace_product_attribute_assignments
          WHERE product_id = $1
@@ -279,6 +299,18 @@ export class MarketplaceProductAttributeService {
         const selection = incomingByAttribute.get(attribute.id);
 
         if (variantAttributeIds.has(attribute.id)) {
+          const existing = beforeByAttribute.get(attribute.id);
+          const required = attribute.required_locked
+            ? true
+            : selection?.required ?? existing?.required ?? attribute.required;
+
+          await client.query(
+            `UPDATE marketplace_product_attribute_assignments
+             SET required = $3
+             WHERE product_id = $1 AND attribute_id = $2`,
+            [productId, attribute.id, required],
+          );
+
           for (const value of values.filter(
             (selectedValue) => selectedValue.attribute_id === attribute.id,
           )) {
@@ -305,17 +337,23 @@ export class MarketplaceProductAttributeService {
         const customerSelectionRequired =
           customerSelectable && (selection?.customerSelectionRequired ?? false);
 
+        const existing = beforeByAttribute.get(attribute.id);
+        const required = attribute.required_locked
+          ? true
+          : selection?.required ?? existing?.required ?? attribute.required;
+
         await client.query(
           `INSERT INTO marketplace_product_attribute_assignments (
              product_id, category_id, attribute_id, text_value,
-             customer_selectable, customer_selection_required
+             customer_selectable, customer_selection_required, required
            )
-           VALUES ($1, $2, $3, $4, $5, $6)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            ON CONFLICT (product_id, attribute_id)
            DO UPDATE SET
              text_value = EXCLUDED.text_value,
              customer_selectable = EXCLUDED.customer_selectable,
-             customer_selection_required = EXCLUDED.customer_selection_required`,
+             customer_selection_required = EXCLUDED.customer_selection_required,
+             required = EXCLUDED.required`,
           [
             productId,
             product.category_id,
@@ -323,6 +361,7 @@ export class MarketplaceProductAttributeService {
             selection?.value?.trim() || null,
             customerSelectable,
             customerSelectionRequired,
+            required,
           ],
         );
 
@@ -352,12 +391,14 @@ export class MarketplaceProductAttributeService {
           attributeId: string;
           valueIds: string[];
           textValue?: string | null;
+          required: boolean;
         }>,
       ) => assignments
         .map((assignment) => ({
           attributeId: assignment.attributeId,
           valueIds: [...assignment.valueIds].sort(),
           textValue: assignment.textValue?.trim() || null,
+          required: assignment.required,
         }))
         .sort((left, right) => left.attributeId.localeCompare(right.attributeId));
       if (
@@ -393,15 +434,26 @@ export class MarketplaceProductAttributeService {
         productId,
         true,
       );
-      const current = await client.query<{ attribute_id: string }>(
-        `SELECT attribute_id
-         FROM marketplace_product_attribute_assignments
-         WHERE product_id = $1 AND attribute_id = $2
-         FOR UPDATE`,
+      const current = await client.query<{
+        attribute_id: string;
+        required_locked: boolean;
+      }>(
+        `SELECT assignment.attribute_id, attribute.required_locked
+         FROM marketplace_product_attribute_assignments assignment
+         JOIN marketplace_product_attributes attribute
+           ON attribute.id = assignment.attribute_id
+         WHERE assignment.product_id = $1 AND assignment.attribute_id = $2
+         FOR UPDATE OF assignment, attribute`,
         [productId, attributeId],
       );
       if (!current.rows[0]) {
         throw new NotFoundException('Product attribute assignment not found');
+      }
+
+      if (current.rows[0].required_locked) {
+        throw new BadRequestException(
+          'This attribute is locked by the administrator and cannot be removed',
+        );
       }
 
       const variantUsage = await client.query<{ used: boolean }>(
@@ -491,7 +543,8 @@ export class MarketplaceProductAttributeService {
     }
     const result = await client.query<SelectedAttributeRow>(
       `SELECT attribute.id, attribute.code, attribute.name,
-              attribute.attribute_type, attribute.variant_defining, attribute.enabled
+              attribute.attribute_type, attribute.variant_defining,
+              attribute.required, attribute.required_locked, attribute.enabled
        FROM marketplace_product_attributes attribute
        WHERE attribute.id = ANY($1::uuid[])
          AND attribute.category_id = $2
@@ -511,48 +564,82 @@ export class MarketplaceProductAttributeService {
   private validateAttributeSelections(
     attributes: SelectedAttributeRow[],
     selections: ReplaceProductAttributesDto['attributes'],
+    existingAssignments: Array<{
+      attributeId: string;
+      valueIds: string[];
+      textValue: string | null;
+      required: boolean;
+    }>,
   ): void {
+    const existingByAttribute = new Map(
+      existingAssignments.map((assignment) => [
+        assignment.attributeId,
+        assignment,
+      ]),
+    );
+
     for (const attribute of attributes) {
       const selection = selections.find(
         (candidate) => candidate.attributeId === attribute.id,
       );
       if (!selection) continue;
 
+      const existing = existingByAttribute.get(attribute.id);
+      const required = attribute.required_locked
+        ? true
+        : selection.required ?? existing?.required ?? attribute.required;
+
       const valueIds = selection.valueIds ?? [];
       const scalarValue = selection.value?.trim() ?? '';
+
       if (attribute.attribute_type === 'SELECT') {
-        if (valueIds.length !== 1 || scalarValue) {
+        if (
+          (required && valueIds.length !== 1) ||
+          (!required && valueIds.length > 1) ||
+          scalarValue
+        ) {
           throw new BadRequestException(
-            `${attribute.name} requires exactly one configured value`,
+            required
+              ? `${attribute.name} requires exactly one configured value`
+              : `${attribute.name} accepts at most one configured value`,
           );
         }
       } else if (attribute.attribute_type === 'MULTI_SELECT') {
-        if (!valueIds.length || scalarValue) {
+        if ((required && !valueIds.length) || scalarValue) {
           throw new BadRequestException(
-            `${attribute.name} requires one or more configured values`,
+            `${attribute.name} requires at least one configured value`,
           );
         }
       } else {
-        if (valueIds.length || !scalarValue) {
-          throw new BadRequestException(`${attribute.name} requires a value`);
+        if (valueIds.length || (required && !scalarValue)) {
+          throw new BadRequestException(
+            `${attribute.name} requires a value`,
+          );
         }
+
         if (
+          scalarValue &&
           attribute.attribute_type === 'NUMBER' &&
           !/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(scalarValue)
         ) {
-          throw new BadRequestException(`${attribute.name} must be a valid number`);
+          throw new BadRequestException(
+            `${attribute.name} must be a valid number`,
+          );
         }
+
         if (
+          scalarValue &&
           attribute.attribute_type === 'BOOLEAN' &&
           scalarValue !== 'true' &&
           scalarValue !== 'false'
         ) {
-          throw new BadRequestException(`${attribute.name} must be true or false`);
+          throw new BadRequestException(
+            `${attribute.name} must be true or false`,
+          );
         }
       }
     }
   }
-
   private async lockAndValidateValues(
     client: PoolClient,
     selections: ReplaceProductAttributesDto['attributes'],
@@ -590,15 +677,18 @@ export class MarketplaceProductAttributeService {
     attributeId: string;
     valueIds: string[];
     textValue: string | null;
+    required: boolean;
   }>> {
     const result = await client.query<{
       attribute_id: string;
-      attribute_value_id: string;
+      attribute_value_id: string | null;
       text_value: string | null;
+      required: boolean;
     }>(
       `SELECT assignment.attribute_id,
               selected_value.attribute_value_id,
-              assignment.text_value
+              assignment.text_value,
+              assignment.required
        FROM marketplace_product_attribute_assignments assignment
        LEFT JOIN marketplace_product_attribute_assignment_values selected_value
          ON selected_value.product_id = assignment.product_id
@@ -607,27 +697,33 @@ export class MarketplaceProductAttributeService {
        ORDER BY assignment.attribute_id, selected_value.attribute_value_id`,
       [productId],
     );
+
     const assignments = new Map<
       string,
-      { valueIds: string[]; textValue: string | null }
+      { valueIds: string[]; textValue: string | null; required: boolean }
     >();
+
     for (const row of result.rows) {
       const assignment = assignments.get(row.attribute_id) ?? {
         valueIds: [],
         textValue: row.text_value,
+        required: row.required,
       };
+
       if (row.attribute_value_id) {
         assignment.valueIds.push(row.attribute_value_id);
       }
+
       assignments.set(row.attribute_id, assignment);
     }
+
     return Array.from(assignments, ([attributeId, assignment]) => ({
       attributeId,
       valueIds: assignment.valueIds,
       textValue: assignment.textValue,
+      required: assignment.required,
     }));
   }
-
   private async getAssignmentsInTransaction(
     client: PoolClient,
     productId: string,
@@ -650,7 +746,7 @@ export class MarketplaceProductAttributeService {
               attribute.code AS attribute_code,
               attribute.name AS attribute_name,
               attribute.attribute_type,
-              attribute.required,
+              assignment.required,
               attribute.variant_defining,
               assignment.customer_selectable,
               assignment.customer_selection_required,

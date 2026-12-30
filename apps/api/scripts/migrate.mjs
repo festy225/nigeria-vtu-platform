@@ -117,6 +117,7 @@ const migrations = [
   '0082_chimzo_sports_fitness_taxonomy_restructure.sql',
   '0083_chimzo_sports_fitness_category_cleanup.sql',
   '0084_chimzo_fashion_bags_accessories_consolidation.sql',
+  '0085_product_attribute_assignment_required_status.sql',
 ];
 
 const migrationsDirectory = resolve(repoRoot, 'database/migrations');

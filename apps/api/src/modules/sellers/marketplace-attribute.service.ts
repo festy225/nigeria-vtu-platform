@@ -22,6 +22,7 @@ export interface MarketplaceAttributeRow {
   description: string | null;
   attribute_type: MarketplaceProductAttributeType;
   required: boolean;
+  required_locked: boolean;
   variant_defining: boolean;
   enabled: boolean;
   sort_order: number;
@@ -54,7 +55,7 @@ export class MarketplaceAttributeService {
     await this.requireEnabledCategory(categoryId);
     const result = await this.database.query<MarketplaceAttributeRow>(
       `SELECT id, category_id, code, name, description, attribute_type,
-              required, variant_defining, enabled, sort_order,
+              required, required_locked, variant_defining, enabled, sort_order,
               created_at, updated_at
        FROM marketplace_product_attributes
        WHERE category_id = $1 AND enabled = true
@@ -70,7 +71,7 @@ export class MarketplaceAttributeService {
     const result = await this.database.query<MarketplaceAttributeRow>(
       `SELECT attribute.id, attribute.category_id, attribute.code,
               attribute.name, attribute.description, attribute.attribute_type,
-              attribute.required, attribute.variant_defining,
+              attribute.required, attribute.required_locked, attribute.variant_defining,
               attribute.enabled, attribute.sort_order,
               attribute.created_at, attribute.updated_at
        FROM marketplace_product_attributes attribute
@@ -112,11 +113,11 @@ export class MarketplaceAttributeService {
         const result = await client.query<MarketplaceAttributeRow>(
           `INSERT INTO marketplace_product_attributes (
              category_id, code, name, description, attribute_type,
-               required, variant_defining, sort_order
+               required, required_locked, variant_defining, sort_order
            )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            RETURNING id, category_id, code, name, description,
-                       attribute_type, required, variant_defining, enabled, sort_order,
+                       attribute_type, required, required_locked, variant_defining, enabled, sort_order,
                      created_at, updated_at`,
           [
             categoryId,
@@ -124,7 +125,8 @@ export class MarketplaceAttributeService {
             name,
             dto.description?.trim() || null,
             dto.attributeType,
-            dto.required ?? false,
+            dto.requiredLocked ? true : (dto.required ?? false),
+            dto.requiredLocked ?? false,
             dto.variantDefining ?? false,
             dto.sortOrder ?? 0,
           ],
@@ -200,19 +202,20 @@ export class MarketplaceAttributeService {
         const result = await client.query<MarketplaceAttributeRow>(
           `UPDATE marketplace_product_attributes
            SET code = $1, name = $2, description = $3, attribute_type = $4,
-               required = $5, enabled = $6, variant_defining = $7,
-               sort_order = $8,
+               required = $5, required_locked = $6, enabled = $7, variant_defining = $8,
+               sort_order = $9,
                updated_at = now()
-           WHERE id = $9
+           WHERE id = $10
            RETURNING id, category_id, code, name, description,
-                     attribute_type, required, variant_defining, enabled, sort_order,
+                     attribute_type, required, required_locked, variant_defining, enabled, sort_order,
                      created_at, updated_at`,
           [
             code ?? current.code,
             name ?? current.name,
             description === undefined ? current.description : description,
             attributeType,
-            dto.required ?? current.required,
+            (dto.requiredLocked ?? current.required_locked) ? true : (dto.required ?? current.required),
+            dto.requiredLocked ?? current.required_locked,
             dto.enabled ?? current.enabled,
             variantDefining,
             dto.sortOrder ?? current.sort_order,
@@ -220,9 +223,21 @@ export class MarketplaceAttributeService {
           ],
         );
         const attribute = result.rows[0];
+
+        if (attribute.required_locked) {
+          await client.query(
+            `UPDATE marketplace_product_attribute_assignments
+             SET required = true
+             WHERE attribute_id = $1
+               AND required IS DISTINCT FROM true`,
+            [attribute.id],
+          );
+        }
+
         if (
           attribute.attribute_type !== current.attribute_type ||
           attribute.required !== current.required ||
+          attribute.required_locked !== current.required_locked ||
           attribute.variant_defining !== current.variant_defining ||
           attribute.enabled !== current.enabled
         ) {
@@ -419,7 +434,7 @@ export class MarketplaceAttributeService {
     const result = await client.query<MarketplaceAttributeRow>(
       `SELECT attribute.id, attribute.category_id, attribute.code,
               attribute.name, attribute.description, attribute.attribute_type,
-              attribute.required, attribute.variant_defining,
+              attribute.required, attribute.required_locked, attribute.variant_defining,
               attribute.enabled, attribute.sort_order,
               attribute.created_at, attribute.updated_at
        FROM marketplace_product_attributes attribute
@@ -440,7 +455,7 @@ export class MarketplaceAttributeService {
     const result = await this.database.query<MarketplaceAttributeRow>(
       `SELECT attribute.id, attribute.category_id, attribute.code,
               attribute.name, attribute.description, attribute.attribute_type,
-              attribute.required, attribute.variant_defining,
+              attribute.required, attribute.required_locked, attribute.variant_defining,
               attribute.enabled, attribute.sort_order,
               attribute.created_at, attribute.updated_at
        FROM marketplace_product_attributes attribute
@@ -464,7 +479,7 @@ export class MarketplaceAttributeService {
     const result = await query<MarketplaceAttributeRow>(
       `SELECT attribute.id, attribute.category_id, attribute.code,
               attribute.name, attribute.description, attribute.attribute_type,
-              attribute.required, attribute.variant_defining,
+              attribute.required, attribute.required_locked, attribute.variant_defining,
               attribute.enabled, attribute.sort_order,
               attribute.created_at, attribute.updated_at
        FROM marketplace_product_attributes attribute
@@ -651,6 +666,7 @@ export class MarketplaceAttributeService {
       description: attribute.description,
       attributeType: attribute.attribute_type,
       required: attribute.required,
+      requiredLocked: attribute.required_locked,
       variantDefining: attribute.variant_defining,
       enabled: attribute.enabled,
       sortOrder: attribute.sort_order,

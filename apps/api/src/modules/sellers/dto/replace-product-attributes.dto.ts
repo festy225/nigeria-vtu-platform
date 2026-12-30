@@ -11,6 +11,10 @@ import {
 export class ProductAttributeSelectionDto {
   @IsUUID()
   attributeId!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  required?: boolean;
   @IsOptional()
   @IsBoolean()
   customerSelectable?: boolean;

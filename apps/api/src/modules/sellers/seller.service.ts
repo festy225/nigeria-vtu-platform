@@ -1009,35 +1009,72 @@ export class SellerService {
        WHERE attribute.category_id = $2
          AND attribute.enabled = true
          AND (
-           (attribute.required AND assignment.product_id IS NULL)
+           (
+             attribute.required_locked = true
+             AND assignment.product_id IS NULL
+           )
            OR (
              assignment.product_id IS NOT NULL
-             AND CASE attribute.attribute_type
-               WHEN 'SELECT' THEN
-                 assigned_values.total_count <> 1
-                 OR assigned_values.enabled_count <> assigned_values.total_count
-                 OR assignment.text_value IS NOT NULL
-               WHEN 'MULTI_SELECT' THEN
-                 assigned_values.total_count < 1
-                 OR assigned_values.enabled_count <> assigned_values.total_count
-                 OR assignment.text_value IS NOT NULL
-               WHEN 'TEXT' THEN
-                 NULLIF(btrim(assignment.text_value), '') IS NULL
-               WHEN 'NUMBER' THEN
-                 NULLIF(btrim(assignment.text_value), '') IS NULL
-                 OR assignment.text_value !~ '^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$'
-                 OR assigned_values.total_count <> 0
-               WHEN 'BOOLEAN' THEN
-                 NULLIF(btrim(assignment.text_value), '') IS NULL
-                 OR assignment.text_value NOT IN ('true', 'false')
-                 OR assigned_values.total_count <> 0
-               ELSE true
-             END
+             AND (
+               (
+                 (assignment.required = true OR attribute.required_locked = true)
+                 AND CASE attribute.attribute_type
+                   WHEN 'SELECT' THEN
+                     COALESCE(assigned_values.total_count, 0) <> 1
+                     OR assigned_values.enabled_count <> assigned_values.total_count
+                     OR assignment.text_value IS NOT NULL
+                   WHEN 'MULTI_SELECT' THEN
+                     COALESCE(assigned_values.total_count, 0) < 1
+                     OR assigned_values.enabled_count <> assigned_values.total_count
+                     OR assignment.text_value IS NOT NULL
+                   WHEN 'TEXT' THEN
+                     NULLIF(btrim(assignment.text_value), '') IS NULL
+                     OR COALESCE(assigned_values.total_count, 0) <> 0
+                   WHEN 'NUMBER' THEN
+                     NULLIF(btrim(assignment.text_value), '') IS NULL
+                     OR assignment.text_value !~ '^-?(0|[1-9][0-9]*)(\.[0-9]+)?$'
+                     OR COALESCE(assigned_values.total_count, 0) <> 0
+                   WHEN 'BOOLEAN' THEN
+                     NULLIF(btrim(assignment.text_value), '') IS NULL
+                     OR assignment.text_value NOT IN ('true', 'false')
+                     OR COALESCE(assigned_values.total_count, 0) <> 0
+                   ELSE true
+                 END
+               )
+               OR (
+                 NOT (assignment.required = true OR attribute.required_locked = true)
+                 AND CASE attribute.attribute_type
+                   WHEN 'SELECT' THEN
+                     COALESCE(assigned_values.total_count, 0) > 1
+                     OR assigned_values.enabled_count <> assigned_values.total_count
+                     OR assignment.text_value IS NOT NULL
+                   WHEN 'MULTI_SELECT' THEN
+                     assigned_values.enabled_count <> assigned_values.total_count
+                     OR assignment.text_value IS NOT NULL
+                   WHEN 'TEXT' THEN
+                     COALESCE(assigned_values.total_count, 0) <> 0
+                   WHEN 'NUMBER' THEN
+                     (
+                       NULLIF(btrim(assignment.text_value), '') IS NOT NULL
+                       AND assignment.text_value !~ '^-?(0|[1-9][0-9]*)(\.[0-9]+)?$'
+                     )
+                     OR COALESCE(assigned_values.total_count, 0) <> 0
+                   WHEN 'BOOLEAN' THEN
+                     (
+                       NULLIF(btrim(assignment.text_value), '') IS NOT NULL
+                       AND assignment.text_value NOT IN ('true', 'false')
+                     )
+                     OR COALESCE(assigned_values.total_count, 0) <> 0
+                   ELSE true
+                 END
+               )
+             )
            )
          )
        ORDER BY attribute.sort_order, attribute.name`,
       [productId, categoryId],
     );
+
     if (result.rows.length) {
       throw new ConflictException(
         `Complete or correct these product attributes before review: ${result.rows
@@ -1046,7 +1083,6 @@ export class SellerService {
       );
     }
   }
-
   private async assertProductVariantsValid(
     client: PoolClient,
     productId: string,

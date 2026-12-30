@@ -97,6 +97,7 @@ describe('MarketplaceAttributeService', () => {
       'Finish coating',
       'MULTI_SELECT',
       false,
+      false,
       true,
       2,
     ]);
@@ -320,7 +321,7 @@ describe('MarketplaceAttributeService', () => {
       category_id: attribute.category_id,
       enabled: false,
     });
-    expect(client.query.mock.calls[4]?.[1]?.[8]).toBe(attribute.id);
+    expect(client.query.mock.calls[4]?.[1]?.[9]).toBe(attribute.id);
   });
 
   it('creates required typed attributes and re-verifies existing category products', async () => {

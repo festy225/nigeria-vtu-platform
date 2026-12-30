@@ -37,6 +37,10 @@ export class UpdateMarketplaceAttributeDto {
 
   @IsOptional()
   @IsBoolean()
+  requiredLocked?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
   variantDefining?: boolean;
 
   @IsOptional()
